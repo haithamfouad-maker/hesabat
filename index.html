@@ -191,7 +191,7 @@ tbody tr td{transition:background .15s}
 <div id="modal"></div>
 <script>
 'use strict';
-const APP_VERSION = '4.3.0';
+const APP_VERSION = '4.4.0';
 // ---------- helpers
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -917,7 +917,7 @@ function srcOptions(b, sel) {
 }
 function jrPreview(b, lines) {
   const th = 'style="background:transparent;color:#B9BDC6;border-color:#2A2D35"';
-  return '<div class="tw"><table><thead><tr><th ' + th + '>الحساب</th><th ' + th + '>الفرع</th><th class="l" ' + th + '>مدين</th><th class="l" ' + th + '>دائن</th></tr></thead><tbody>' +
+  return '<div class="tw"><table style="background:transparent;color:#fff"><thead><tr><th ' + th + '>الحساب</th><th ' + th + '>الفرع</th><th class="l" ' + th + '>مدين</th><th class="l" ' + th + '>دائن</th></tr></thead><tbody>' +
     lines.map((l) => '<tr><td style="border-color:#22252C;white-space:normal">' + (l.cr ? '<span style="color:#9CA1AB">إلى </span>' : 'من ') + esc(acc(b, l.a).name) + (l.tag ? ' · ' + esc(l.tag) : '') + '</td><td style="border-color:#22252C;color:#B9BDC6">' + esc(branchName(b, l.b)) + '</td><td class="l num" style="border-color:#22252C">' + (l.dr ? f2(l.dr) : '') + '</td><td class="l num" style="border-color:#22252C;color:#7FD1C6">' + (l.cr ? f2(l.cr) : '') + '</td></tr>').join('') + '</tbody></table></div>';
 }
 function vExpense(r) {
@@ -1119,9 +1119,9 @@ function vJournal(r) {
     '<div class="head"><div><div class="sub">' + esc(c.name) + '</div><h1>' + (J.open ? 'الأرصدة الافتتاحية' : (J.editId ? 'تعديل قيد' : 'قيد يدوي')) + '</h1></div></div>' +
     (J.open ? '<div class="note">أدخل رصيد كل حساب في تاريخ البداية: البنوك والخزائن والعُهد في خانة "مدين"، والدائنون والموردون في خانة "دائن". ثم اضغط "موازنة على الأرصدة الافتتاحية" ليُقفل البرنامج الفرق في حساب الأرصدة الافتتاحية.</div>' : '') +
     '<div class="card grid" style="gap:14px"><div class="grid g-f2"><label class="f">التاريخ<input type="date" class="in" data-j="date" value="' + esc(J.date) + '"></label><label class="f">البيان<input class="in" data-j="memo" value="' + esc(J.memo) + '"></label></div>' +
-    '<div class="tw"><table><thead><tr><th style="min-width:220px">الحساب</th><th style="min-width:130px">الفرع</th><th style="min-width:120px">صنف البقالة</th><th class="l" style="min-width:120px">مدين</th><th class="l" style="min-width:120px">دائن</th><th></th></tr></thead><tbody>' +
-    J.lines.map((l, i) => '<tr><td><select class="in" data-l="' + i + '" data-k="a">' + opts(l.a) + '</select></td><td><select class="in" data-l="' + i + '" data-k="b">' + brOptions(b, l.b, '—') + '</select></td><td>' + ((acc(b, l.a) || {}).tags && b.tags.length ? '<select class="in" data-l="' + i + '" data-k="tag"><option value="">— اختر الصنف —</option>' + b.tags.map((t) => '<option' + (t === l.tag ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' : '<span class="sub">—</span>') + '</td><td><input class="in num" data-l="' + i + '" data-k="dr" value="' + esc(l.dr) + '" inputmode="decimal"></td><td><input class="in num" data-l="' + i + '" data-k="cr" value="' + esc(l.cr) + '" inputmode="decimal"></td><td><button class="btn sm r" data-rm="' + i + '" aria-label="حذف السطر">' + ic('x', 14) + '</button></td></tr>').join('') +
-    '<tr class="tot"><td colspan="3">الإجمالي</td><td class="l num" id="jD">' + f2(d) + '</td><td class="l num" id="jC">' + f2(cr) + '</td><td></td></tr></tbody></table></div>' +
+    '<div class="tw"><table><thead><tr><th style="min-width:220px">الحساب</th><th style="min-width:130px">الفرع</th><th style="min-width:120px">صنف البقالة</th><th class="l" style="min-width:120px">مدين</th><th class="l" style="min-width:120px">دائن</th><th style="min-width:200px">بيان السطر</th><th></th></tr></thead><tbody>' +
+    J.lines.map((l, i) => '<tr><td><select class="in" data-l="' + i + '" data-k="a">' + opts(l.a) + '</select></td><td><select class="in" data-l="' + i + '" data-k="b">' + brOptions(b, l.b, '—') + '</select></td><td>' + ((acc(b, l.a) || {}).tags && b.tags.length ? '<select class="in" data-l="' + i + '" data-k="tag"><option value="">— اختر الصنف —</option>' + b.tags.map((t) => '<option' + (t === l.tag ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>' : '<span class="sub">—</span>') + '</td><td><input class="in num" data-l="' + i + '" data-k="dr" value="' + esc(l.dr) + '" inputmode="decimal"></td><td><input class="in num" data-l="' + i + '" data-k="cr" value="' + esc(l.cr) + '" inputmode="decimal"></td><td><input class="in" data-l="' + i + '" data-k="n" value="' + esc(l.n || '') + '" placeholder="مثال: فاتورة كهرباء أكتوبر"></td><td><button class="btn sm r" data-rm="' + i + '" aria-label="حذف السطر">' + ic('x', 14) + '</button></td></tr>').join('') +
+    '<tr class="tot"><td colspan="3">الإجمالي</td><td class="l num" id="jD">' + f2(d) + '</td><td class="l num" id="jC">' + f2(cr) + '</td><td></td><td></td></tr></tbody></table></div>' +
     '<div class="row"><button class="btn sm" id="jAdd">' + ic('plus', 14) + 'سطر</button>' + (J.open ? '' : '<button class="btn sm" id="jTpl">' + ic('dl', 14) + 'نموذج إكسيل</button><label class="btn sm">' + ic('plus', 14) + 'رفع من إكسيل<input type="file" id="jXl" accept=".xlsx" style="display:none"></label>') + (J.open ? '<button class="btn sm" id="jBal">موازنة على الأرصدة الافتتاحية</button>' : '') + '<span class="sp"></span><span id="jDiff" class="' + (diff ? 'tag r' : 'tag a') + '">' + (diff ? 'الفرق ' + f2(diff) : 'متوازن') + '</span></div>' +
     '<div class="row"><button class="btn p" id="jSave">حفظ القيد</button>' + (J.editId ? '<button class="btn" id="jCancel">إلغاء</button>' : '') + '</div></div>');
 }
