@@ -3957,12 +3957,9 @@ window.addEventListener('scroll', () => { const l = $('.acx-list'); if (l && doc
 const LSx = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { logErr(e, 'part21:2'); } } };
 const isViewer = () => typeof Cloud !== 'undefined' && !!Cloud.ro;
 function betaShared(cid) { const b = cid && book(cid); return !!(b && b.settings && b.settings.betaAll); }
-function betaOn(cid) {
-  if (LSx.get('hesabat-beta', '1') === '0') return false;
-  if (!isViewer()) return true;
-  if (cid) return betaShared(cid);
-  return DB.companies.some((c) => betaShared(c.id));
-}
+// the new look is the only look now, for the editor and every viewer (4.8). The old look's code is still in the
+// earlier parts and will be removed once the new one has run for everyone for a while.
+function betaOn() { return true; }
 const darkOn = () => LSx.get('hesabat-dark', '0') === '1';
 const denseOn = () => LSx.get('hesabat-dense', '0') === '1';
 const fpar = (v) => (v < -0.004 ? '(' + f2(-v) + ')' : f2(v)); // accounting style: negatives in parentheses
@@ -4111,7 +4108,6 @@ function betaChrome(r, on) {
   if (side && st && !$('.btools', side)) {
     let h = '';
     if (on) h += '<button data-bt="search" title="بحث شامل (Ctrl+K)">' + ic('search', 15) + 'بحث <kbd>Ctrl K</kbd></button><button data-bt="dark" class="' + (darkOn() ? 'on' : '') + '">' + (darkOn() ? '☀ نهاري' : '☾ ليلي') + '</button>';
-    if (!isViewer()) h += '<button data-bt="beta" class="' + (on ? 'on' : '') + '" title="الشكل الجديد يظهر لك انت بس لحد ما تفعّله للمشاهدين من الإعدادات">' + (on ? 'الشكل الجديد ✓' : 'جرّب الشكل الجديد') + '</button>';
     if (h) st.insertAdjacentHTML('beforebegin', '<div class="btools noprint">' + h + '</div>');
   }
   $$('[data-bt]').forEach((x) => x.onclick = () => {
@@ -4135,7 +4131,7 @@ if (!ICON.search) ICON.search = '<circle cx="11" cy="11" r="7"/><path d="m20 20-
 
 // ---------- settings: share the new look/tools with the owner & manager
 vSettings = hook('vSettings', vSettings, function (next, r) {
-  const h = next(r); if (isViewer()) return h;
+  const h = next(r); if (isViewer() || betaOn()) return h; // nothing to switch any more
   const b = book(r.cid); const on = !!(b.settings && b.settings.betaAll);
   const card = '<div class="card grid" style="gap:10px" id="betaCard"><div class="row"><h2 class="sp">المزايا الجديدة (الشكل الجديد والأدوات)</h2><button class="toggle' + (on ? ' on' : '') + '" id="betaAll"><i></i>إظهار المزايا الجديدة للمشاهدين</button></div><div class="sub" style="line-height:1.8">' + (on ? 'المالك والمدير بيشوفوا الشكل الجديد دلوقتي.' : 'الشكل الجديد والأدوات الجديدة ظاهرين لك انت بس. لما تخلّص تجربتها شغّل الزرار ده، فيظهروا للمالك والمدير كمان.') + '</div></div>';
   const i = h.indexOf('<div class="card'); return i < 0 ? h : h.slice(0, i) + card + h.slice(i);
