@@ -1,0 +1,17 @@
+const fs = require('fs'); const src = fs.readFileSync(process.argv[2], 'utf8');
+const a = src.indexOf('const jeq ='), b = src.indexOf('const chunkNo');
+eval(src.slice(a, b).replace(/const /g, 'var ') ); let conflicts = 0; const note = () => conflicts++;
+const t = (name, got, exp) => { const ok = JSON.stringify(got) === JSON.stringify(exp); console.log(ok ? 'ok  ' : 'FAIL', name, ok ? '' : JSON.stringify(got)); if (!ok) process.exitCode = 1; };
+const E = (id, amt, ts, ed) => ({ id, no: 1, ts, edited: ed, lines: [{ a: 'x', dr: amt, cr: 0 }] });
+const e1 = E('1', 10, 't1'), e2 = E('2', 20, 't1'), e3 = E('3', 30, 't1');
+t('add both sides', merge3([e1], [e1, e2], [e1, e3], note).map((e) => e.id), ['1', '3', '2']);
+t('delete local kept deleted', merge3([e1, e2], [e1], [e1, e2], note).map((e) => e.id), ['1']);
+t('delete remote kept deleted', merge3([e1, e2], [e1, e2], [e2], note).map((e) => e.id), ['2']);
+t('edit local', merge3([e1], [E('1', 11, 't1', 'e2')], [e1], note)[0].lines[0].dr, 11);
+t('edit both -> newer', merge3([e1], [E('1', 11, 't1', '2026-12-02')], [E('1', 12, 't1', '2026-12-01')], note)[0].lines[0].dr, 11);
+t('deleted here, edited there -> keep edit', merge3([e1], [], [E('1', 12, 't1', 'e')], note).length, 1);
+t('unknown base -> union', merge3(undefined, [e1, e2], [e1, e3], note).map((e) => e.id).sort(), ['1', '2', '3']);
+t('object keys', merge3({ a: 1, b: 1 }, { a: 2, b: 1 }, { a: 1, b: 3 }, note), { a: 2, b: 3 });
+t('string set', merge3(['x', 'y'], ['x', 'y', 'z'], ['y', 'w'], note), ['y', 'w', 'z']);
+t('nested payroll', merge3({ p: { '2026-11': { r: 1 } } }, { p: { '2026-11': { r: 1 }, '2026-12': { r: 2 } } }, { p: { '2026-11': { r: 5 } } }, note), { p: { '2026-11': { r: 5 }, '2026-12': { r: 2 } } });
+console.log('conflicts noted', conflicts);

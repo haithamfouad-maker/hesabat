@@ -191,7 +191,7 @@ tbody tr td{transition:background .15s}
 <div id="modal"></div>
 <script>
 'use strict';
-const APP_VERSION = '4.6.0';
+const APP_VERSION = '4.8.0';
 // ---------- helpers
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -213,6 +213,28 @@ const monthRange = (from, to) => { const out = []; let k = from; let g = 0; whil
 const num = (v) => { const x = parseFloat(String(v ?? '').replace(/,/g, '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))); return isFinite(x) ? x : 0; };
 
 const ERRORS = [];
+// ---------- extension hooks
+// A later part extends an earlier function by adding a layer here (newest layer runs outermost, the same order
+// the old copy-and-wrap style had). Screen layers (views, after-render binders, render) are isolated: if one
+// layer throws, it is logged and the layer below still produces the screen, so one bad add-on can't blank a page.
+const HOOKS = {};
+const UI_HOOK = /^(render$|v[A-Z]|AFTER\.|entriesTable$|bindEntryTable$|showEntry$|entryDesc$|svModal$|cloudDataSection$|showImport$)/;
+function hook(name, current, layer) {
+  let H = HOOKS[name];
+  if (!H || H.fn !== current) H = HOOKS[name] = { base: current, layers: [], fn: current };
+  H.layers.push(layer);
+  const ui = UI_HOOK.test(name); let fn = H.base;
+  H.layers.forEach((L, k) => {
+    const next = fn;
+    fn = ui ? function (...a) {
+      let called = false, out;
+      const nx = function (...b) { called = true; out = next.apply(this, b); return out; };
+      try { return L.call(this, nx, ...a); } catch (e) { logErr(e, name + ' layer ' + (k + 1)); return called ? out : next.apply(this, a); }
+    } : function (...a) { return L.call(this, next, ...a); };
+  });
+  H.fn = fn; return fn;
+}
+const hookBase = (name) => (HOOKS[name] || {}).base;
 // silent failures are recorded (deduplicated, last 200) so problems can be traced from the data page
 function logErr(e, where) { try { const m = (where ? where + ': ' : '') + String(e && (e.message || e.code) || e); const last = ERRORS[ERRORS.length - 1]; if (last && last.m === m) { last.n = (last.n || 1) + 1; return; } ERRORS.push({ t: new Date().toISOString(), m }); if (ERRORS.length > 200) ERRORS.splice(0, ERRORS.length - 200); } catch (x) { } }
 window.addEventListener('error', (e) => { ERRORS.push({ t: new Date().toISOString(), m: String(e.message), s: (e.filename || '') + ':' + (e.lineno || '') }); });
@@ -272,6 +294,7 @@ const Store = {
   },
   schedule() { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 250); },
   async flush() {
+    this.timer = null;
     this.saving = true;
     const json = JSON.stringify(DB);
     const okI = await this.set('db', json);
@@ -302,6 +325,8 @@ const Store = {
 };
 let DB = { v: 1, companies: [], books: {} };
 function save() { Store.schedule(); }
+// a save is delayed 250 ms; when the tab is hidden or closed, write it now
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && Store.timer) { clearTimeout(Store.timer); Store.timer = null; Store.flush(); } });
 
 // ---------- model helpers
 const TYPES = { asset: 'أصول', liability: 'خصوم', equity: 'حقوق ملكية', revenue: 'إيرادات', expense: 'مصروفات' };
@@ -403,11 +428,23 @@ function addEntry(cid, e) {
   // fix rounding drift (max 0.05) on the last credit line
   let d = 0, c = 0; e.lines.forEach((l) => { d += l.dr; c += l.cr; });
   const diff = r2(d - c);
-  if (diff !== 0 && Math.abs(diff) <= 0.05) { const L = e.lines.slice().reverse().find((l) => l.cr > 0) || e.lines[e.lines.length - 1]; if (L.cr > 0) L.cr = r2(L.cr + diff); else L.dr = r2(L.dr - diff); }
+  // a rounding gap (commission %, branch split) up to 0.05 goes on the last credit line; it is kept on the entry (rfix) so it shows
+  delete e.rfix;
+  if (diff !== 0 && Math.abs(diff) <= 0.05) { const L = e.lines.slice().reverse().find((l) => l.cr > 0) || e.lines[e.lines.length - 1]; if (L.cr > 0) L.cr = r2(L.cr + diff); else L.dr = r2(L.dr - diff); e.rfix = diff; }
   if (!e.lines.length) throw new Error('القيد فارغ');
   if (!entryBalanced(e)) throw new Error('القيد غير متوازن');
   for (const l of e.lines) { const A = acc(b, l.a); if (!A) throw new Error('حساب غير موجود'); if (A.group) throw new Error('"' + A.name + '" حساب رئيسي — اختر حسابًا تفصيليًا تحته'); }
-  if (e.id) { const i = b.entries.findIndex((x) => x.id === e.id); if (i >= 0) { e.no = b.entries[i].no; e.ts = b.entries[i].ts; e.edited = new Date().toISOString(); b.entries[i] = e; save(); return e; } }
+  if (e.id) {
+    const i = b.entries.findIndex((x) => x.id === e.id);
+    if (i >= 0) {
+      const p = b.entries[i]; e.no = p.no; e.ts = p.ts; e.edited = new Date().toISOString();
+      // edit history: the version being replaced (last 10), so a change to a closed month can always be traced
+      const was = { at: p.edited || p.ts, date: p.date, memo: p.memo || '', lines: p.lines };
+      const same = was.date === e.date && was.memo === (e.memo || '') && JSON.stringify(was.lines) === JSON.stringify(e.lines);
+      e.hist = same ? p.hist : (p.hist || []).concat([was]).slice(-10); if (!e.hist) delete e.hist;
+      b.entries[i] = e; save(); return e;
+    }
+  }
   e.id = uid(); e.no = ++b.seq; e.ts = new Date().toISOString();
   b.entries.push(e); save(); return e;
 }
@@ -745,11 +782,18 @@ function showEntry(cid, id) {
   const b = book(cid), e = b.entries.find((x) => x.id === id); if (!e) return;
   const hasSec = e.lines.some((l) => l.sec === 'com' || l.sec === 'diff');
   const rows = (hasSec ? '<tr><td colspan="4" style="background:var(--accs);color:var(--acc2);font-weight:700">أولًا: الإيراد</td></tr>' : '') + e.lines.map((l) => (l.sec === 'com' ? '<tr><td colspan="4" style="background:var(--warns);color:#7A4A00;font-weight:700">ثانيًا: العمولات</td></tr>' : '') + (l.sec === 'diff' ? '<tr><td colspan="4" style="background:#EEECE6;font-weight:700">' + (e.lines.some((x) => x.sec === 'com') ? 'ثالثًا' : 'ثانيًا') + ': فروقات الخزينة</td></tr>' : '') + '<tr><td style="white-space:normal">' + (l.cr ? '<span class="sub">إلى </span>' : 'من ') + esc(acc(b, l.a) ? acc(b, l.a).name : '؟') + (l.tag ? ' <span class="tag">' + esc(l.tag) + '</span>' : '') + (l.n ? '<div class="sub">' + esc(l.n) + '</div>' : '') + '</td><td>' + esc(branchName(b, l.b)) + '</td><td class="l num">' + (l.dr ? f2(l.dr) : '') + '</td><td class="l num">' + (l.cr ? f2(l.cr) : '') + '</td></tr>').join('');
-  modal('<div class="row"><h2 class="sp">حركة رقم ' + e.no + '</h2><button class="iconbtn" style="background:var(--line2);color:var(--ink)" data-close="1" aria-label="قفل">' + ic('x') + '</button></div><div class="sub">' + e.date + ' · ' + KIND[e.kind][0] + (e.edited ? ' · عُدِّلت' : '') + '</div><div>' + esc(entryDesc(b, e)) + '</div><div class="tw"><table><thead><tr><th>الحساب</th><th>الفرع</th><th class="l">مدين</th><th class="l">دائن</th></tr></thead><tbody>' + rows + '</tbody></table></div><div class="row"><button class="btn" id="mEdit">تعديل</button><button class="btn r" id="mDel">' + ic('trash', 16) + 'حذف</button></div>', (m) => {
+  modal('<div class="row"><h2 class="sp">حركة رقم ' + e.no + '</h2><button class="iconbtn" style="background:var(--line2);color:var(--ink)" data-close="1" aria-label="قفل">' + ic('x') + '</button></div><div class="sub">' + e.date + ' · ' + KIND[e.kind][0] + (e.edited ? ' · عُدِّلت' : '') + '</div>' + entryAudit(b, e) + '<div>' + esc(entryDesc(b, e)) + '</div><div class="tw"><table><thead><tr><th>الحساب</th><th>الفرع</th><th class="l">مدين</th><th class="l">دائن</th></tr></thead><tbody>' + rows + '</tbody></table></div><div class="row"><button class="btn" id="mEdit">تعديل</button><button class="btn r" id="mDel">' + ic('trash', 16) + 'حذف</button></div>', (m) => {
     $('[data-close]', m.querySelector('.box')) && ($('.box [data-close]', m).onclick = closeModal);
     $('#mEdit', m).onclick = () => { closeModal(); editEntry(cid, id); };
     $('#mDel', m).onclick = () => { closeModal(); askDelete(cid, id); };
   });
+}
+// what changed on an entry: automatic rounding and the versions it replaced (newest first)
+function entryAudit(b, e) {
+  let h = '';
+  if (e.rfix) h += '<div class="sub">فرق تقريب <span class="num">' + f2(Math.abs(e.rfix)) + '</span> سُوّي تلقائيًا على آخر سطر.</div>';
+  if (e.hist && e.hist.length) h += '<details class="sub"><summary style="cursor:pointer">النسخ السابقة من الحركة (' + e.hist.length + ')</summary>' + e.hist.slice().reverse().map((v) => '<div style="margin:8px 0;line-height:1.8"><b class="num">' + esc(String(v.at || '').slice(0, 16).replace('T', ' ')) + '</b> · ' + esc(v.date) + (v.memo ? ' · ' + esc(v.memo) : '') + '<br>' + v.lines.map((l) => esc((acc(b, l.a) || { name: '؟' }).name) + ': ' + (l.dr ? 'مدين ' + f2(l.dr) : 'دائن ' + f2(l.cr))).join(' — ') + '</div>').join('') + '</details>';
+  return h;
 }
 function askDelete(cid, id) {
   const b = book(cid); let e = b.entries.find((x) => x.id === id); if (!e) return;
@@ -2371,7 +2415,17 @@ const FBReal = {
   del(path) { return this.db.doc(path).delete(); },
   async get(path) { const s = await this.db.doc(path).get(); return s.exists ? s.data() : null; },
   async list(path) { const s = await this.db.collection(path).get(); return s.docs.map((d) => ({ id: d.id, data: d.data() })); },
-  pending() { return this.db.waitForPendingWrites(); }
+  pending() { return this.db.waitForPendingWrites(); },
+  // write only if the server copy is still the one we last synced (expect = its hash, undefined = must not exist).
+  // A transaction needs the server, so nothing is queued blindly while offline.
+  setIf(path, data, expect) {
+    const ref = this.db.doc(path);
+    return this.db.runTransaction(async (t) => {
+      const s = await t.get(ref); const cur = s.exists ? hashStr(s.data().j || '') : undefined;
+      if (cur !== expect) { const e = new Error('stale'); e.code = 'stale'; throw e; }
+      if (data === null) t.delete(ref); else t.set(ref, data);
+    });
+  }
 };
 
 // ---------- helpers
@@ -2391,10 +2445,42 @@ function cloudParts(c) { // key -> json string
 }
 const monthOfKey = (k) => k.slice(2, 9);
 
+// ---------- 3-way merge (base = last copy both sides agreed on)
+// Arrays of {id} merge item by item; plain values/objects take the side that changed; when both changed
+// an entry keeps its newest edit and anything else keeps the server copy (the conflict is logged + snapshotted).
+const jeq = (x, y) => x === y || (x !== undefined && y !== undefined && JSON.stringify(x) === JSON.stringify(y));
+const isObj = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const newerOf = (x, y) => ((x.edited || x.ts || '') > (y.edited || y.ts || '') ? x : y);
+function merge3(B, L, R, note) {
+  if (jeq(L, R)) return L;
+  if (jeq(B, L)) return R;
+  if (jeq(B, R)) return L;
+  if (L === undefined) { note(); return R; } // removed here, changed there: keep the change
+  if (R === undefined) { note(); return L; }
+  if (isObj(L) && isObj(R) && !L.lines) {
+    const b = isObj(B) ? B : {}; const out = {};
+    new Set(Object.keys(R).concat(Object.keys(L))).forEach((k) => { const v = merge3(b[k], L[k], R[k], note); if (v !== undefined) out[k] = v; });
+    return out;
+  }
+  if (Array.isArray(L) && Array.isArray(R)) {
+    const b = Array.isArray(B) ? B : []; const all = L.concat(R, b);
+    if (all.every((x) => isObj(x) && x.id != null)) return mergeById(b, L, R, note);
+    if (all.every((x) => x === null || typeof x !== 'object')) { const bs = new Set(b), ls = new Set(L), rs = new Set(R); return R.filter((x) => !(bs.has(x) && !ls.has(x))).concat(L.filter((x) => !bs.has(x) && !rs.has(x))); }
+  }
+  note(); return (isObj(L) && isObj(R) && L.lines) ? newerOf(L, R) : R;
+}
+function mergeById(B, L, R, note) {
+  const m = (a) => new Map(a.map((x) => [x.id, x])); const bm = m(B), lm = m(L), rm = m(R); const out = [], seen = new Set();
+  const take = (id) => { if (seen.has(id)) return; seen.add(id); const v = merge3(bm.get(id), lm.get(id), rm.get(id), note); if (v !== undefined) out.push(v); };
+  R.forEach((x) => take(x.id)); L.forEach((x) => take(x.id));
+  return out;
+}
+const chunkNo = (k) => +k.slice(k.lastIndexOf('-') + 1);
+
 // ---------- sync engine
 const Cloud = {
   on: CLOUD_MODE, state: CLOUD_MODE ? 'loading' : 'off', user: null, role: null, err: '',
-  FB: null, hash: {}, sent: {}, deleting: {}, remote: {}, pendingCo: {}, unsub: {}, unsubCo: null, firstDocs: {}, coLoaded: false,
+  FB: null, hash: {}, base: {}, sent: {}, again: false, stale: 0, retryT: null, deleting: {}, remote: {}, pendingCo: {}, unsub: {}, unsubCo: null, firstDocs: {}, coLoaded: false,
   ready: false, inflight: 0, timer: null, lastOk: null, conflicts: 0, deferRender: false,
   get ro() { return this.on && this.role === 'viewer'; },
   async start() {
@@ -2404,7 +2490,7 @@ const Cloud = {
     try { await this.FB.init(); }
     catch (e) { // offline and SDK not cached: keep working on this device's copy, push later
       ERRORS.push({ t: new Date().toISOString(), m: 'cloud init: ' + e.message });
-      if (this.user) { this.state = 'offline'; this.hash = (await Store.get('cloud-hash')) || {}; } else { this.state = 'login'; this.err = 'لا يوجد اتصال بالإنترنت لتسجيل الدخول.'; }
+      if (this.user) { this.state = 'offline'; this.hash = (await Store.get('cloud-hash')) || {}; this.base = (await Store.get('cloud-base')) || {}; } else { this.state = 'login'; this.err = 'لا يوجد اتصال بالإنترنت لتسجيل الدخول.'; }
       render(); return;
     }
     this.FB.onAuth((u) => this.onUser(u));
@@ -2415,7 +2501,7 @@ const Cloud = {
     if (prev && prev.user && prev.user.email !== u.email) await this.wipeLocal(); // different person on this device
     this.user = u; this.role = u.email === EDITOR_EMAIL ? 'editor' : 'viewer';
     await Store.set('cloud-user', { user: u, role: this.role });
-    this.hash = (await Store.get('cloud-hash')) || {};
+    this.hash = (await Store.get('cloud-hash')) || {}; this.base = (await Store.get('cloud-base')) || {};
     this.state = 'syncing'; this.ready = false; this.coLoaded = false; this.firstDocs = {};
     render();
     this.stopListeners();
@@ -2431,10 +2517,13 @@ const Cloud = {
       const h = hashStr(ch.data.j); const H = (this.hash[cid] = this.hash[cid] || {});
       const i = DB.companies.findIndex((x) => x.id === cid);
       if (i >= 0) {
-        const lh = hashStr(JSON.stringify(DB.companies[i]));
-        if (h !== H._co && lh !== h) { if (H._co && lh !== H._co) this.conflict(cid, '_co'); DB.companies[i] = c; }
-        H._co = h;
-      } else if (DB.books[cid]) { DB.companies.push(c); H._co = h; }
+        if (h !== H._co) {
+          const L = DB.companies[i]; const bj = this.baseJson(cid, '_co', JSON.stringify(L));
+          const m = merge3(bj === undefined ? undefined : JSON.parse(bj), L, c, () => this.conflict(cid, '_co'));
+          DB.companies[i] = m; if (!jeq(m, c)) this.schedule();
+        }
+        this.synced(cid, '_co', ch.data.j);
+      } else if (DB.books[cid]) { DB.companies.push(c); this.synced(cid, '_co', ch.data.j); }
       else this.pendingCo[cid] = { c, h };
       if (!this.unsub[cid]) this.unsub[cid] = this.FB.listenDocs(cid, (d, fc) => this.onDocs(cid, d, fc), (e) => this.fail(e));
     });
@@ -2443,7 +2532,7 @@ const Cloud = {
   },
   dropCompany(cid) {
     if (this.unsub[cid]) { try { this.unsub[cid](); } catch (e) { logErr(e, 'part12:122'); } delete this.unsub[cid]; }
-    DB.companies = DB.companies.filter((x) => x.id !== cid); delete DB.books[cid]; delete this.hash[cid]; delete this.remote[cid]; delete this.pendingCo[cid];
+    DB.companies = DB.companies.filter((x) => x.id !== cid); delete DB.books[cid]; delete this.hash[cid]; delete this.base[cid]; delete this.remote[cid]; delete this.pendingCo[cid];
   },
   onDocs(cid, changes, fromCache) {
     const R = (this.remote[cid] = this.remote[cid] || {}); const H = (this.hash[cid] = this.hash[cid] || {});
@@ -2454,31 +2543,86 @@ const Cloud = {
     if (!DB.books[cid] && R.core) {
       const P = this.pendingCo[cid]; if (!P) { this.firstDocs[cid] = true; this.afterRemote(); return; }
       const bk = JSON.parse(R.core); bk.entries = [];
-      Object.keys(R).filter((k) => k[0] === 'm').forEach((k) => { bk.entries = bk.entries.concat(JSON.parse(R[k])); H[k] = hashStr(R[k]); });
+      Object.keys(R).filter((k) => k[0] === 'm').forEach((k) => { bk.entries = bk.entries.concat(JSON.parse(R[k])); this.synced(cid, k, R[k]); });
       bk.entries.sort((x, y) => (x.no || 0) - (y.no || 0));
-      DB.books[cid] = bk; H.core = hashStr(R.core); DB.companies.push(P.c); H._co = P.h; delete this.pendingCo[cid];
+      DB.books[cid] = bk; this.synced(cid, 'core', R.core); DB.companies.push(P.c); H._co = P.h; delete this.pendingCo[cid];
       try { migrateTree(bk); ensureSys2(bk); } catch (e) { logErr(e, 'part12:137'); }
     } else if (DB.books[cid]) {
+      // merge what arrived with this device's copy (nothing unsent here is overwritten)
       const local = cloudParts(company(cid) || { id: cid });
-      const months = new Set();
+      const months = new Set(); let core = false;
       touched.forEach((k) => {
-        const rj = R[k]; const rh = rj === undefined ? undefined : hashStr(rj); const lh = local[k] === undefined ? undefined : hashStr(local[k]);
+        const rj = R[k]; const rh = rj === undefined ? undefined : hashStr(rj);
         if (rh === H[k]) return; // our own echo / nothing new
-        if (lh === rh) { if (rh === undefined) delete H[k]; else H[k] = rh; return; }
-        if (H[k] !== undefined && lh !== H[k]) this.conflict(cid, k);
-        if (k === 'core') { if (rj !== undefined) { const b = DB.books[cid]; const nb = JSON.parse(rj); nb.entries = b.entries; DB.books[cid] = nb; H.core = rh; } }
-        else months.add(monthOfKey(k));
+        if (k === 'core') core = rj !== undefined; else months.add(monthOfKey(k));
       });
-      months.forEach((m) => {
-        const keys = Object.keys(R).filter((k) => k.startsWith('m-' + m + '-'));
-        let list = []; keys.forEach((k) => { list = list.concat(JSON.parse(R[k])); H[k] = hashStr(R[k]); });
-        Object.keys(H).filter((k) => k.startsWith('m-' + m + '-') && !keys.includes(k)).forEach((k) => delete H[k]);
-        const b = DB.books[cid]; b.entries = b.entries.filter((e) => ym(e.date) !== m).concat(list).sort((x, y) => (x.no || 0) - (y.no || 0));
+      if (core) {
+        const b = DB.books[cid]; const bj = this.baseJson(cid, 'core', local.core);
+        const L = JSON.parse(local.core), Rc = JSON.parse(R.core);
+        const m = merge3(bj === undefined ? undefined : JSON.parse(bj), L, Rc, () => this.conflict(cid, 'core'));
+        m.entries = b.entries; DB.books[cid] = m; this.synced(cid, 'core', R.core);
+      }
+      const b = DB.books[cid]; let changed = false;
+      months.forEach((mo) => {
+        const keys = Object.keys(R).filter((k) => k.startsWith('m-' + mo + '-')).sort((x, y) => chunkNo(x) - chunkNo(y));
+        let rl = []; keys.forEach((k) => { rl = rl.concat(JSON.parse(R[k])); });
+        const bl = this.baseMonth(cid, mo, local);
+        const ll = b.entries.filter((e) => ym(e.date) === mo);
+        const merged = merge3(bl, ll, rl, () => this.conflict(cid, 'm-' + mo));
+        keys.forEach((k) => this.synced(cid, k, R[k]));
+        Object.keys(H).filter((k) => k.startsWith('m-' + mo + '-') && !keys.includes(k)).forEach((k) => this.synced(cid, k, undefined));
+        const ids = new Set(merged.map((e) => e.id));
+        b.entries = b.entries.filter((e) => ym(e.date) !== mo && !ids.has(e.id)).concat(merged);
+        if (!jeq(merged, rl)) changed = true;
+      });
+      if (months.size) {
+        if (this.renumber(b, R)) changed = true;
+        b.entries.sort((x, y) => (x.no || 0) - (y.no || 0));
         b.seq = Math.max(b.seq || 0, ...b.entries.map((e) => e.no || 0));
-      });
+      }
+      if (changed) this.schedule();
     }
     this.firstDocs[cid] = true;
     this.afterRemote();
+  },
+  // H[k] = hash of the copy both sides agree on, base[k] = that copy (used as the merge base)
+  synced(cid, k, json) {
+    const H = (this.hash[cid] = this.hash[cid] || {}), B = (this.base[cid] = this.base[cid] || {});
+    if (json === undefined || json === null) { delete H[k]; delete B[k]; } else { H[k] = hashStr(json); B[k] = json; }
+  },
+  baseJson(cid, k, localJson) {
+    const h = (this.hash[cid] || {})[k]; if (h === undefined) return undefined;
+    const b = (this.base[cid] || {})[k]; if (b !== undefined && hashStr(b) === h) return b;
+    if (localJson !== undefined && hashStr(localJson) === h) return localJson; // nothing changed here since the last sync
+    return undefined; // unknown (older version): merge keeps both sides' entries
+  },
+  baseMonth(cid, mo, local) {
+    const keys = Object.keys(this.hash[cid] || {}).filter((k) => k.startsWith('m-' + mo + '-')).sort((x, y) => chunkNo(x) - chunkNo(y));
+    let out = [];
+    for (const k of keys) { const j = this.baseJson(cid, k, local[k]); if (j === undefined) return undefined; out = out.concat(JSON.parse(j)); }
+    return out;
+  },
+  // two devices offline can hand out the same entry number: the one already on the server keeps it
+  renumber(b, R) {
+    const byNo = {}; b.entries.forEach((e) => { if (e.no) (byNo[e.no] = byNo[e.no] || []).push(e); });
+    const dups = Object.values(byNo).filter((g) => g.length > 1); if (!dups.length) return false;
+    const onServer = new Set(); Object.keys(R).filter((k) => k[0] === 'm').forEach((k) => JSON.parse(R[k]).forEach((e) => onServer.add(e.id)));
+    let seq = Math.max(b.seq || 0, ...b.entries.map((e) => e.no || 0)), n = 0;
+    dups.forEach((g) => {
+      const keep = g.find((e) => onServer.has(e.id)) || g[0];
+      g.filter((e) => e !== keep).forEach((e) => { e.no = ++seq; n++; });
+    });
+    if (n) { b.seq = seq; ERRORS.push({ t: new Date().toISOString(), m: 'sync: renumbered ' + n + ' entries (same number on two devices)' }); }
+    return n > 0;
+  },
+  async refetch(cid) { // the server moved on since our last sync: read it now, merge, then push again
+    try {
+      const co = await this.FB.get('companies/' + cid); if (co) this.onCompanies([{ type: 'modified', id: cid, data: co }]);
+      const docs = await this.FB.list('companies/' + cid + '/docs'); const have = new Set(docs.map((d) => d.id));
+      const ch = docs.map((d) => ({ type: 'modified', id: d.id, data: d.data }));
+      Object.keys(this.remote[cid] || {}).forEach((k) => { if (!have.has(k)) ch.push({ type: 'removed', id: k }); });
+      this.onDocs(cid, ch);
+    } catch (e) { logErr(e, 'refetch'); }
   },
   conflict(cid, k) { this.conflicts++; ERRORS.push({ t: new Date().toISOString(), m: 'sync conflict ' + cid + ' ' + k + ' (remote kept)' }); try { Store.set('conflict-' + Date.now(), JSON.stringify(DB)); } catch (e) { logErr(e, 'part12:160'); } },
   afterRemote() {
@@ -2491,9 +2635,10 @@ const Cloud = {
       });
       if (this.role === 'editor') { this.schedule(); setTimeout(() => this.dailyBackup(), 4000); }
     }
-    Store.schedule(); Store.set('cloud-hash', this.hash);
+    Store.schedule(); this.persist();
     this.softRender();
   },
+  persist() { Store.set('cloud-hash', this.hash); Store.set('cloud-base', this.base); },
   softRender() {
     const a = document.activeElement;
     if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) && a.closest('#root') && route().page !== 'home') { this.deferRender = true; renderStatus(); return; }
@@ -2506,33 +2651,46 @@ const Cloud = {
     if (!this.FB || this.state === 'offline') { renderStatus(); return; }
     const S = this.sent;
     // a write only counts as synced after the server confirms it; unconfirmed writes are re-sent after a reload
-    const w = (cid, k, h, f) => {
+    // each write is conditional on the server still holding our last synced copy (see FB.setIf);
+    // one write per document at a time, so the condition always refers to a confirmed state
+    const stale = new Set();
+    const w = (cid, k, h, json, path) => {
+      if (S[cid] && S[cid][k] !== undefined) { this.again = true; return; }
+      const expect = (this.hash[cid] || {})[k];
+      const data = json === null ? null : (k === '_co' ? json : { j: json });
+      const f = this.FB.setIf ? () => this.FB.setIf(path, data, expect) : () => (data === null ? this.FB.del(path) : this.FB.set(path, data));
       (S[cid] = S[cid] || {})[k] = h; this.inflight++; renderStatus();
       Promise.resolve().then(f).then(() => {
-        this.lastOk = new Date(); this.err = '';
-        if (S[cid] && S[cid][k] === h) { delete S[cid][k]; const H = (this.hash[cid] = this.hash[cid] || {}); if (h === null) delete H[k]; else H[k] = h; Store.set('cloud-hash', this.hash); }
+        this.lastOk = new Date(); this.err = ''; this.stale = 0;
+        this.synced(cid, k, json === null ? undefined : (k === '_co' ? json.j : json)); this.persist();
       }).catch((e) => {
-        if (S[cid] && S[cid][k] === h) delete S[cid][k];
+        if (e && e.code === 'stale') { stale.add(cid); return; }
         this.err = e && e.code === 'permission-denied' ? 'لا توجد صلاحية للكتابة' : 'تعذّر الرفع — سيُعاد المحاولة';
         ERRORS.push({ t: new Date().toISOString(), m: 'push ' + cid + '/' + k + ': ' + (e && (e.code || e.message)) });
-      }).finally(() => { this.inflight--; renderStatus(); });
+        clearTimeout(this.retryT); this.retryT = setTimeout(() => this.schedule(), 30000);
+      }).finally(() => {
+        delete S[cid][k]; this.inflight--; renderStatus();
+        if (this.inflight > 0) return;
+        if (stale.size && this.stale++ < 5) { const L = [...stale]; stale.clear(); Promise.all(L.map((c) => this.refetch(c))).then(() => this.schedule()); }
+        else if (stale.size) { stale.clear(); this.err = 'تعذّر الرفع: البيانات على السحابة اتغيّرت — أعد فتح الصفحة'; renderStatus(); }
+        else if (this.again) { this.again = false; this.schedule(); }
+      });
     };
-    const cur = (cid, k) => { const s = S[cid] && S[cid][k]; return s !== undefined ? s : (this.hash[cid] || {})[k]; };
+    const cur = (cid, k) => (this.hash[cid] || {})[k];
     const ids = new Set(DB.companies.map((c) => c.id));
     DB.companies.forEach((c) => {
       if (!DB.books[c.id]) return;
       const cj = JSON.stringify(c), ch = hashStr(cj);
-      if (cur(c.id, '_co') !== ch) { const viewers = (c.viewers || []).map((x) => String(x).toLowerCase()); w(c.id, '_co', ch, () => this.FB.set('companies/' + c.id, { j: cj, viewers, editor: EDITOR_EMAIL, at: new Date().toISOString() })); }
+      if (cur(c.id, '_co') !== ch) { const viewers = (c.viewers || []).map((x) => String(x).toLowerCase()); w(c.id, '_co', ch, { j: cj, viewers, editor: EDITOR_EMAIL, at: new Date().toISOString() }, 'companies/' + c.id); }
       const parts = cloudParts(c);
-      Object.keys(parts).forEach((k) => { const h = hashStr(parts[k]); if (cur(c.id, k) !== h) w(c.id, k, h, () => this.FB.set('companies/' + c.id + '/docs/' + k, { j: parts[k] })); });
-      const known = new Set(Object.keys(this.hash[c.id] || {}).concat(Object.keys(S[c.id] || {})));
-      known.forEach((k) => { if (k !== '_co' && !(k in parts) && cur(c.id, k) !== null && cur(c.id, k) !== undefined) w(c.id, k, null, () => this.FB.del('companies/' + c.id + '/docs/' + k)); });
+      Object.keys(parts).forEach((k) => { const h = hashStr(parts[k]); if (cur(c.id, k) !== h) w(c.id, k, h, parts[k], 'companies/' + c.id + '/docs/' + k); });
+      Object.keys(this.hash[c.id] || {}).forEach((k) => { if (k !== '_co' && !(k in parts)) w(c.id, k, null, null, 'companies/' + c.id + '/docs/' + k); });
     });
     Object.keys(this.hash).filter((cid) => !ids.has(cid) && !this.pendingCo[cid] && !this.deleting[cid]).forEach((cid) => {
       this.deleting[cid] = true; const keys = new Set(Object.keys(this.hash[cid]).filter((k) => k !== '_co').concat(Object.keys(this.remote[cid] || {})));
       this.inflight++; renderStatus();
       Promise.all([...keys].map((k) => this.FB.del('companies/' + cid + '/docs/' + k))).then(() => this.FB.del('companies/' + cid))
-        .then(() => { delete this.hash[cid]; delete this.remote[cid]; Store.set('cloud-hash', this.hash); this.lastOk = new Date(); })
+        .then(() => { delete this.hash[cid]; delete this.base[cid]; delete this.remote[cid]; this.persist(); this.lastOk = new Date(); })
         .catch((e) => ERRORS.push({ t: new Date().toISOString(), m: 'delete company: ' + (e && (e.code || e.message)) }))
         .finally(() => { delete this.deleting[cid]; this.inflight--; renderStatus(); });
     });
@@ -2544,7 +2702,7 @@ const Cloud = {
     else confirmBox('تسجيل الخروج من هذا الجهاز؟ ستُمسح النسخة المحفوظة على الجهاز، وتبقى بياناتك كاملة في السحابة.', 'خروج', go2);
   },
   async wipeLocal() {
-    DB = { v: 1, companies: [], books: {} }; this.hash = {}; this.sent = {}; this.remote = {}; this.pendingCo = {};
+    DB = { v: 1, companies: [], books: {} }; this.hash = {}; this.base = {}; this.sent = {}; this.remote = {}; this.pendingCo = {};
     const keys = Store.ok ? await new Promise((res) => { const t = Store.idb.transaction('kv').objectStore('kv').getAllKeys(); t.onsuccess = () => res(t.result); t.onerror = () => res([]); }) : [];
     for (const k of keys) await new Promise((r) => { const t = Store.idb.transaction('kv', 'readwrite'); t.objectStore('kv').delete(k); t.oncomplete = r; t.onerror = r; });
   },
@@ -2576,13 +2734,13 @@ const Cloud = {
 };
 
 // ---------- hook into the app
-const _save0 = save; save = function () { _save0(); Cloud.schedule(); };
-const _addEntry0 = addEntry; addEntry = function (cid, e) { if (Cloud.ro) throw new Error('حسابك للمشاهدة فقط'); return _addEntry0(cid, e); };
-const _guarded0 = guarded; guarded = function () { if (Cloud.ro) { toast('حسابك للمشاهدة فقط'); return; } return _guarded0.apply(this, arguments); };
-const _askDel0 = askDelete; askDelete = function () { if (Cloud.ro) return toast('حسابك للمشاهدة فقط'); return _askDel0.apply(this, arguments); };
-const _edit0 = editEntry; editEntry = function () { if (Cloud.ro) return toast('حسابك للمشاهدة فقط'); return _edit0.apply(this, arguments); };
+save = hook('save', save, function (next) { next(); Cloud.schedule(); });
+addEntry = hook('addEntry', addEntry, function (next, cid, e) { if (Cloud.ro) throw new Error('حسابك للمشاهدة فقط'); return next(cid, e); });
+guarded = hook('guarded', guarded, function (next) { if (Cloud.ro) { toast('حسابك للمشاهدة فقط'); return; } return next.apply(this, [].slice.call(arguments, 1)); });
+askDelete = hook('askDelete', askDelete, function (next) { if (Cloud.ro) return toast('حسابك للمشاهدة فقط'); return next.apply(this, [].slice.call(arguments, 1)); });
+editEntry = hook('editEntry', editEntry, function (next) { if (Cloud.ro) return toast('حسابك للمشاهدة فقط'); return next.apply(this, [].slice.call(arguments, 1)); });
 window.addEventListener('hashchange', () => { if (Cloud.deferRender) Cloud.deferRender = false; });
-window.addEventListener('online', () => { renderStatus(); if (Cloud.state === 'offline') location.reload(); });
+window.addEventListener('online', () => { renderStatus(); if (Cloud.state === 'offline') location.reload(); else Cloud.schedule(); });
 window.addEventListener('offline', () => renderStatus());
 
 function cloudStatusHtml() {
@@ -2603,14 +2761,13 @@ function vLogin() {
     (Cloud.state === 'loading' ? '<div class="sub">جارٍ التحميل…</div>' : '<button class="btn p" id="gIn" style="justify-content:center;height:50px;font-size:16px"><svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>الدخول بحساب جوجل</button>') +
     (Cloud.err ? '<div class="note r">' + esc(Cloud.err) + '</div>' : '') + '</div></div>';
 }
-const _render0 = render;
-render = function () {
+render = hook('render', render, function (next) {
   document.body.classList.toggle('ro', Cloud.ro);
   if (Cloud.on && (Cloud.state === 'loading' || Cloud.state === 'login')) {
     $('#root').innerHTML = vLogin(); const g = $('#gIn'); if (g) g.onclick = () => { g.disabled = true; Cloud.signIn(); }; return;
   }
   if (Cloud.ro) { const r = route(); if (r.cid && RO_PAGES.includes(r.page)) { location.replace('#/c/' + r.cid + '/dash'); return; } if (r.page === 'data' || r.page === 'new') { location.replace('#/'); return; } }
-  _render0();
+  next();
   if (Cloud.on && route().page === 'home') {
     const w = $('.homewrap');
     if (w && Cloud.state === 'syncing' && !DB.companies.length) w.insertAdjacentHTML('beforeend', '<div class="card"><div class="empty">جارٍ تحميل الشركات من السحابة…</div></div>');
@@ -2620,7 +2777,7 @@ render = function () {
   }
   if (Cloud.on && route().page === 'data') cloudDataSection();
   if (Cloud.on && route().page === 'settings' && !Cloud.ro) viewersSection(route().cid);
-};
+});
 
 // ---------- settings: who can view this company
 function viewersSection(cid) {
@@ -2681,8 +2838,7 @@ function decSwitch() {
   w.insertAdjacentHTML('beforeend', '<div class="card row" id="decCard" style="justify-content:space-between;gap:10px"><div><b>إظهار الهللات</b><div class="sub">عرض كل الأرقام بكسرين عشريين في كل الشاشات (الحسابات نفسها دايمًا بالهللة)</div></div><button class="chip' + (SHOWDEC() ? ' on' : '') + '" id="decT">' + (SHOWDEC() ? 'مفعّل' : 'مقفول') + '</button></div>');
   $('#decT').onclick = () => { try { localStorage.setItem('hesabat-dec', SHOWDEC() ? '0' : '1'); } catch (e) { logErr(e, 'part13:28'); } render(); };
 }
-const _render13 = render;
-render = function () { _render13(); try { tableSearch(); if (route().page === 'data') decSwitch(); } catch (e) { ERRORS.push({ t: new Date().toISOString(), m: 'ui: ' + e.message }); } };
+render = hook('render', render, function (next) { next(); try { tableSearch(); if (route().page === 'data') decSwitch(); } catch (e) { ERRORS.push({ t: new Date().toISOString(), m: 'ui: ' + e.message }); } });
 
 // ---------- "مصروفات اليوم": several paid expenses (any items, branches, sources) in one screen.
 // Each row is saved as an ordinary expense entry (same meta as the single form), so editing/deleting/reports work unchanged.
@@ -2733,18 +2889,16 @@ function vBulk(r) {
 function expTabs(on) {
   return '<div class="chips noprint" style="margin-bottom:4px"><button class="chip' + (on === 'one' ? ' on' : '') + '" data-xt="one">مصروف واحد</button><button class="chip' + (on === 'bulk' ? ' on' : '') + '" data-xt="bulk">مصروفات اليوم (أكثر من مصروف)</button></div>';
 }
-const _vExpense14 = vExpense;
-vExpense = function (r) {
+vExpense = hook('vExpense', vExpense, function (next, r) {
   if (UI.expTab === 'bulk' && !(EXP && EXP.editId && EXP.cid === r.cid)) return vBulk(r);
-  const h = _vExpense14(r);
+  const h = next(r);
   if (EXP && EXP.editId) return h;
   const i = h.indexOf('<div class="grid g-2" style="align-items:start">');
   return i < 0 ? h : h.slice(0, i) + expTabs('one') + h.slice(i);
-};
-const _afterExp14 = AFTER.expense;
-AFTER.expense = (r) => {
+});
+AFTER.expense = hook('AFTER.expense', AFTER.expense, (next, r) => {
   $$('[data-xt]').forEach((x) => { x.onclick = () => { UI.expTab = x.dataset.xt; render(); }; });
-  if (!(UI.expTab === 'bulk' && !(EXP && EXP.editId && EXP.cid === r.cid))) return _afterExp14(r);
+  if (!(UI.expTab === 'bulk' && !(EXP && EXP.editId && EXP.cid === r.cid))) return next(r);
   const B = BULK, b = book(r.cid);
   const refreshTot = () => { const t = $('#bkTot'); if (t) t.innerHTML = bulkTotals(B); const n = B.rows.filter((x) => num(x.amount) > 0).length; const s = $('#bkSave'); if (s) { s.disabled = !n; s.textContent = 'حفظ ' + (n || '') + ' مصروفات'; } };
   const addRow = (focus) => { B.rows.push(bulkRow(b, B.rows[B.rows.length - 1])); render(); if (focus) { const el = $('[data-r="' + (B.rows.length - 1) + '"][data-k="acc"]'); if (el) el.focus(); } };
@@ -2785,7 +2939,7 @@ AFTER.expense = (r) => {
       } catch (err) { toast(err.message); }
     });
   };
-};
+});
 
 // ---------- drill-down: any number in any report opens a side panel with the lines that make it up
 // A report cell gets dd({t, sub, from, to, f, x, acc}) → data-dd attribute.
@@ -2857,14 +3011,13 @@ window.addEventListener('hashchange', () => { if (DD_CUR) closeDD(); });
 
 // ---------- page-enter animation only when the page changes (not on every re-render while typing)
 let _lastHash15 = '';
-const _render15 = render;
-render = function () {
+render = hook('render', render, function (next) {
   DDR = [];
-  const out = _render15.apply(this, arguments);
+  const out = next.apply(this, [].slice.call(arguments, 1));
   const h = location.hash.split('?')[0];
   if (h !== _lastHash15) { _lastHash15 = h; const m = $('#root main'); if (m) { m.classList.remove('enter'); void m.offsetWidth; m.classList.add('enter'); setTimeout(() => m.classList.remove('enter'), 600); } }
   return out;
-};
+});
 
 // ---------- activity log (cloud only): who signed in, what they opened, downloaded, printed, and the editor's changes.
 // Stored at activity/{id}. Rules: anyone signed in may CREATE their own lines; only the editor may read/delete.
@@ -2892,8 +3045,14 @@ async function actFlush() {
   if (_actBusy) return; _actBusy = true;
   try {
     while (ACTQ.length) {
-      const x = ACTQ.shift();
-      if (!Cloud.user || x.email !== Cloud.user.email) continue; // signed out / someone else now: drop
+      const x = ACTQ[0];
+      if (!Cloud.user || x.email !== Cloud.user.email) { ACTQ.shift(); continue; } // signed out / someone else now: drop
+      // the security rules accept a viewer's line only under a company they may view: sign-in/out lines take their first company
+      if (Cloud.role !== 'editor' && !x.cid) {
+        if (!DB.companies.length) { if ((x.tries = (x.tries || 0) + 1) > 12) ACTQ.shift(); else setTimeout(actFlush, 5000); break; }
+        x.cid = DB.companies[0].id; x.co = DB.companies[0].name || '';
+      }
+      ACTQ.shift(); delete x.tries;
       const id = x.at.replace(/[^0-9]/g, '') + '-' + Math.random().toString(36).slice(2, 7);
       try { await Cloud.FB.set('activity/' + id, x); } catch (e) { ERRORS.push({ t: new Date().toISOString(), m: 'activity: ' + (e && (e.code || e.message)) }); }
     }
@@ -2919,16 +3078,13 @@ window.addEventListener('hashchange', () => setTimeout(() => {
   logAct('view', d, r.cid);
 }, 50));
 // downloads, print, drill-down
-const _offer16 = offerFile;
-offerFile = function (name, blob) { logAct('dl', name, route().cid); return _offer16.apply(this, arguments); };
+offerFile = hook('offerFile', offerFile, function (next, name, blob) { logAct('dl', name, route().cid); return next.apply(this, [].slice.call(arguments, 1)); });
 window.addEventListener('beforeprint', () => { const r = route(); logAct('print', PAGE_NAMES[r.page] || r.page, r.cid); });
-const _openDD16 = openDD;
-openDD = function (cid, spec) { logAct('drill', (spec && spec.t || '') + (spec && spec.from ? ' (' + spec.from + ' → ' + (spec.to || '') + ')' : ''), cid); return _openDD16.apply(this, arguments); };
+openDD = hook('openDD', openDD, function (next, cid, spec) { logAct('drill', (spec && spec.t || '') + (spec && spec.from ? ' (' + spec.from + ' → ' + (spec.to || '') + ')' : ''), cid); return next.apply(this, [].slice.call(arguments, 1)); });
 // the editor's own changes
-const _addEntry16 = addEntry;
-addEntry = function (cid, e) {
+addEntry = hook('addEntry', addEntry, function (next, cid, e) {
   const isEdit = !!(e && e.id && (book(cid) || { entries: [] }).entries.some((x) => x.id === e.id));
-  const out = _addEntry16.apply(this, arguments);
+  const out = next.apply(this, [].slice.call(arguments, 1));
   try {
     const k = (KIND[e.kind] || [e.kind])[0]; const amt = (e.lines || []).reduce((t, l) => t + (+l.dr || 0), 0);
     if (isEdit) logAct('edit', k + ' · ' + (e.date || '') + (e.memo ? ' · ' + e.memo : '') + ' · ' + f2(amt), cid);
@@ -2940,12 +3096,11 @@ addEntry = function (cid, e) {
     }
   } catch (er) { }
   return out;
-};
-const _delLinks16 = deleteWithLinks;
-deleteWithLinks = function (cid, id) {
+});
+deleteWithLinks = hook('deleteWithLinks', deleteWithLinks, function (next, cid, id) {
   try { const e = book(cid).entries.find((x) => x.id === id); if (e) logAct('del', (KIND[e.kind] || [e.kind])[0] + ' رقم ' + (e.no || '') + ' · ' + e.date + (e.memo ? ' · ' + e.memo : '') + ' · ' + f2(e.lines.reduce((t, l) => t + (+l.dr || 0), 0)), cid); } catch (er) { }
-  return _delLinks16.apply(this, arguments);
-};
+  return next.apply(this, [].slice.call(arguments, 1));
+});
 // ---------- the log viewer (editor only, on the data page)
 async function actLoad() {
   const L = await Cloud.FB.list('activity');
@@ -2978,19 +3133,18 @@ async function showActivity() {
     $('#afA').onchange = (e) => { F.act = e.target.value; draw(); };
     $('#afF').onchange = (e) => { F.from = e.target.value; draw(); };
     $('#afT').onchange = (e) => { F.to = e.target.value; draw(); };
-    $('#afX').onclick = () => _offer16('سجل النشاط.xlsx', new Blob([buildXlsx([{ name: 'سجل النشاط', rows: [['الوقت', 'الإيميل', 'الاسم', 'النشاط', 'التفاصيل', 'الشركة', 'الجهاز']].concat(rows.map((x) => [actTime(x.at), x.email, x.name || '', ACT_NAMES[x.act] || x.act, x.detail || '', x.co || '', x.dev || ''])), widths: [17, 28, 18, 14, 50, 14, 18] }])], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    $('#afX').onclick = () => hookBase('offerFile')('سجل النشاط.xlsx', new Blob([buildXlsx([{ name: 'سجل النشاط', rows: [['الوقت', 'الإيميل', 'الاسم', 'النشاط', 'التفاصيل', 'الشركة', 'الجهاز']].concat(rows.map((x) => [actTime(x.at), x.email, x.name || '', ACT_NAMES[x.act] || x.act, x.detail || '', x.co || '', x.dev || ''])), widths: [17, 28, 18, 14, 50, 14, 18] }])], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
   };
   draw();
 }
-const _cloudData16 = cloudDataSection;
-cloudDataSection = async function () {
+cloudDataSection = hook('cloudDataSection', cloudDataSection, async function (next) {
   const w = $('#root .homewrap') || $('#root');
   if (w && !Cloud.ro && Cloud.state === 'ready' && !$('#actCard')) {
     w.insertAdjacentHTML('beforeend', '<div class="card row" id="actCard" style="gap:12px;flex-wrap:wrap"><div class="sp"><h2>سجل النشاط</h2><div class="sub" style="line-height:1.8">مين دخل والساعة كام، فتح أنهي شاشات، نزّل أو طبع إيه، وتعديلاتك على القيود. ظاهر ليك إنت بس.</div></div><button class="btn p" id="actOpen">' + ic('list', 16) + 'عرض السجل</button></div>');
     $('#actOpen').onclick = showActivity;
   }
-  return _cloudData16.apply(this, arguments);
-};
+  return next.apply(this, [].slice.call(arguments, 1));
+});
 
 // ======================================================================
 // v3.8 — grocery items: type-to-search + add new + "did you mean"; merge items;
@@ -3037,8 +3191,7 @@ function ensureTagDL() {
   const h = b.tags.map((t) => '<option value="' + esc(t) + '">').join(''); if (dl.innerHTML !== h) dl.innerHTML = h;
 }
 // a typed item that was never confirmed blocks saving
-const _expCompute17 = expCompute;
-expCompute = function (cid, E) { const res = _expCompute17.apply(this, arguments); if (!res.err && E && E.tag && !book(cid).tags.includes(E.tag)) res.err = 'الصنف «' + E.tag + '» مش في القائمة — اختاره أو أضفه'; return res; };
+expCompute = hook('expCompute', expCompute, function (next, cid, E) { const res = next.apply(this, [].slice.call(arguments, 1)); if (!res.err && E && E.tag && !book(cid).tags.includes(E.tag)) res.err = 'الصنف «' + E.tag + '» مش في القائمة — اختاره أو أضفه'; return res; });
 
 // merge two items: every line moves to the kept item, the other disappears
 function tagMergeDialog(cid) {
@@ -3060,33 +3213,28 @@ function tagMergeDialog(cid) {
 }
 
 // swap the old item dropdowns for the searchable field (expense, bulk expenses, manual entry)
-const _vExpense17 = vExpense;
-vExpense = function (r) {
-  let h = _vExpense17(r); const b = book(r.cid);
+vExpense = hook('vExpense', vExpense, function (next, r) {
+  let h = next(r); const b = book(r.cid);
   h = h.replace(/<select class="in" data-f="tag">[\s\S]*?<\/select>/, () => tagField(b, EXP && EXP.tag, 'E'));
   h = h.replace(/<select class="in" data-r="(\d+)" data-k="tag">[\s\S]*?<\/select>/g, (_, i) => tagField(b, BULK && BULK.rows[+i] && BULK.rows[+i].tag, 'B:' + i));
   return h;
-};
-const _vJournal17 = vJournal;
-vJournal = function (r) {
-  let h = _vJournal17(r); const b = book(r.cid);
+});
+vJournal = hook('vJournal', vJournal, function (next, r) {
+  let h = next(r); const b = book(r.cid);
   h = h.replace(/<select class="in" data-l="(\d+)" data-k="tag">[\s\S]*?<\/select>/g, (_, i) => tagField(b, JR && JR.lines[+i] && JR.lines[+i].tag, 'J:' + i));
   const n = (b.jdrafts || []).length;
   if (n) h = h.replace('<div class="card', '<a class="note w" href="#/c/' + r.cid + '/drafts" style="display:block;text-decoration:none;margin-bottom:12px">عندك <b>' + n + '</b> قيد في المسودات من ملف Excel — اضغط هنا لمراجعتها وترحيلها.</a><div class="card');
   return h;
-};
+});
 // manual entry: a typed item that was never confirmed blocks saving
-const _afterJr17 = AFTER.journal;
-AFTER.journal = (r) => {
-  _afterJr17(r);
+AFTER.journal = hook('AFTER.journal', AFTER.journal, (next, r) => {
+  next(r);
   const s = $('#jSave'); if (!s) return; const orig = s.onclick;
   s.onclick = (ev) => { const b = book(r.cid); const bad = (JR ? JR.lines : []).find((l) => l.tag && !b.tags.includes(l.tag)); if (bad) { toast('الصنف «' + bad.tag + '» مش في القائمة — اختاره أو أضفه'); return; } return orig && orig.call(s, ev); };
-};
+});
 // settings: merge button on the items card
-const _vSettings17 = vSettings;
-vSettings = function (r) { return _vSettings17(r).replace('<h2 class="sp">أصناف البقالة</h2></div>', '<h2 class="sp">أصناف البقالة (' + book(r.cid).tags.length + ')</h2><button class="btn sm" id="tgMerge">دمج صنفين</button></div>'); };
-const _afterSet17 = AFTER.settings;
-AFTER.settings = (r) => { _afterSet17(r); const m = $('#tgMerge'); if (m) m.onclick = () => tagMergeDialog(r.cid); };
+vSettings = hook('vSettings', vSettings, function (next, r) { return next(r).replace('<h2 class="sp">أصناف البقالة</h2></div>', '<h2 class="sp">أصناف البقالة (' + book(r.cid).tags.length + ')</h2><button class="btn sm" id="tgMerge">دمج صنفين</button></div>'); });
+AFTER.settings = hook('AFTER.settings', AFTER.settings, (next, r) => { next(r); const m = $('#tgMerge'); if (m) m.onclick = () => tagMergeDialog(r.cid); });
 
 // ---------- journal Excel → editable drafts
 function accOptsAll(b, sel) {
@@ -3181,8 +3329,7 @@ AFTER.drafts = (r) => {
 };
 
 // ---------- "all entries": pages instead of the 300 cap
-const _vEntries17 = vEntries;
-vEntries = function (r) {
+vEntries = hook('vEntries', vEntries, function (next, r) {
   const b = book(r.cid), F = UI.entF; const PR = perRange();
   const sig = JSON.stringify([r.cid, F.q, F.kind, F.br, PR.from, PR.to, UI.entPer]);
   if (UI.entSig !== sig) { UI.entSig = sig; UI.entPage = 1; }
@@ -3198,7 +3345,7 @@ vEntries = function (r) {
   if (UI.entPage > pages) UI.entPage = pages; const p = UI.entPage || 1;
   const shown = list.slice((p - 1) * per, p * per);
   // render the original screen, then swap its table for this page
-  let h; try { UI._entShown = shown; UI.entSig2 = 1; h = _vEntries17(r); } finally { UI._entShown = null; }
+  let h; try { UI._entShown = shown; UI.entSig2 = 1; h = next(r); } finally { UI._entShown = null; }
   const tot = list.reduce((t, e) => t + entryAmount(e), 0);
   h = h.replace(/<div class="sub" style="margin-bottom:8px">[\s\S]*?<\/div>/, '<div class="row" style="margin-bottom:8px;gap:10px;flex-wrap:wrap"><div class="sub sp">' + (list.length ? 'عرض <b class="num">' + ((p - 1) * per + 1) + '–' + Math.min(p * per, list.length) + '</b> من <b class="num">' + list.length + '</b> حركة' : '0 حركة') + ' · إجمالي ' + f2(tot) + '</div><label class="row sub noprint" style="gap:6px">في الصفحة<select class="in" id="enPer" style="width:auto;padding:6px 10px">' + [['50', '50'], ['100', '100'], ['250', '250'], ['all', 'الكل']].map(([v, l]) => '<option value="' + v + '"' + (String(UI.entPer || '100') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label></div>');
   const pager = pages > 1 ? '<div class="row noprint pager" style="gap:6px;justify-content:center;flex-wrap:wrap;margin-top:14px"><button class="btn sm" data-pg="' + (p - 1) + '"' + (p <= 1 ? ' disabled' : '') + '>السابق</button>' +
@@ -3206,14 +3353,13 @@ vEntries = function (r) {
     '<button class="btn sm" data-pg="' + (p + 1) + '"' + (p >= pages ? ' disabled' : '') + '>التالي</button></div>' : '';
   const i = h.lastIndexOf('</table></div>'); if (i >= 0 && pager) h = h.slice(0, i + 14) + pager + h.slice(i + 14);
   return h;
-};
-const _afterEn17 = AFTER.entries;
-AFTER.entries = (r) => {
-  _afterEn17(r);
+});
+AFTER.entries = hook('AFTER.entries', AFTER.entries, (next, r) => {
+  next(r);
   $$('[data-pg]').forEach((x) => x.onclick = () => { UI.entPage = +x.dataset.pg; render(); const t = $('#root main .card:last-of-type'); window.scrollTo({ top: 0, behavior: 'smooth' }); });
   const pe = $('#enPer'); if (pe) pe.onchange = () => { UI.entPer = pe.value; render(); };
   const ex = $('#enCsv'); if (ex) ex.onclick = () => { const b = book(r.cid); const rows = [['رقم', 'التاريخ', 'النوع', 'الحساب', 'صنف', 'الفرع', 'مدين', 'دائن', 'البيان']]; (UI._entList || []).slice().sort((x, y) => x.date.localeCompare(y.date)).forEach((e) => e.lines.forEach((l) => rows.push([e.no, e.date, (KIND[e.kind] || [''])[0], (acc(b, l.a) || {}).name || '', l.tag || '', branchName(b, l.b), l.dr || '', l.cr || '', entryDesc(b, e)]))); offerFile(company(r.cid).name + ' - الحركات.xlsx', new Blob([buildXlsx([{ name: 'الحركات', rows, widths: [8, 12, 12, 26, 12, 12, 13, 13, 40] }])], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })); };
-};
+});
 
 // ---------- account statement screen (pick any account or group, period, branch)
 function vStatement(r) {
@@ -3257,8 +3403,7 @@ AFTER.statement = AFTER.wallet = (r) => {
 };
 
 // render hook: datalist for item fields
-const _render17 = render;
-render = function () { const o = _render17.apply(this, arguments); try { ensureTagDL(); } catch (e) { logErr(e, 'part17:268'); } return o; };
+render = hook('render', render, function (next) { const o = next.apply(this, [].slice.call(arguments, 1)); try { ensureTagDL(); } catch (e) { logErr(e, 'part17:268'); } return o; });
 
 // ---------- v3.9: show what was just saved
 // Every user save (one click → one or more addEntry calls) is collected; then:
@@ -3267,10 +3412,9 @@ render = function () { const o = _render17.apply(this, arguments); try { ensureT
 let _svBuf = null, _lastClick = 0;
 document.addEventListener('click', () => { _lastClick = Date.now(); }, true);
 document.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') _lastClick = Date.now(); }, true);
-const _addEntry18 = addEntry;
-addEntry = function (cid, e) {
+addEntry = hook('addEntry', addEntry, function (next, cid, e) {
   const isEdit = !!(e && e.id && (book(cid) || { entries: [] }).entries.some((x) => x.id === e.id));
-  const out = _addEntry18.apply(this, arguments);
+  const out = next.apply(this, [].slice.call(arguments, 1));
   try {
     if (Date.now() - _lastClick < 4000 || _svBuf) {
       const saved = (out && out.id) ? out : (e && e.id ? book(cid).entries.find((x) => x.id === e.id) : book(cid).entries[book(cid).entries.length - 1]);
@@ -3280,7 +3424,7 @@ addEntry = function (cid, e) {
     }
   } catch (er) { }
   return out;
-};
+});
 const SV_FORMS = ['expense', 'revenue', 'transfer', 'collect', 'journal'];
 function svRemember(cid, ids) { UI.svRecent = ids.map((id) => ({ cid, id })).concat((UI.svRecent || []).filter((x) => !ids.includes(x.id))).slice(0, 8); }
 function svShow() {
@@ -3340,8 +3484,7 @@ function svRecentCard() {
     L.map((e) => '<tr class="click" data-svr="' + e.id + '"><td class="num sub" style="width:60px">' + e.no + '</td><td class="num" style="width:100px">' + esc(e.date) + '</td><td style="white-space:normal">' + esc(entryDesc(b, e)) + '</td><td class="l num" style="font-weight:600">' + f2(entryAmount(e)) + '</td></tr>').join('') + '</tbody></table></div></div>');
   $$('[data-svr]').forEach((x) => x.onclick = () => showEntry(r.cid, x.dataset.svr));
 }
-const _render18 = render;
-render = function () { const o = _render18.apply(this, arguments); try { const r = route(); if (SV_FORMS.includes(r.page) && !(r.page === 'expense' && EXP && EXP.editId)) svRecentCard(); } catch (e) { logErr(e, 'part18:83'); } return o; };
+render = hook('render', render, function (next) { const o = next.apply(this, [].slice.call(arguments, 1)); try { const r = route(); if (SV_FORMS.includes(r.page) && !(r.page === 'expense' && EXP && EXP.editId)) svRecentCard(); } catch (e) { logErr(e, 'part18:83'); } return o; });
 
 // ======================================================================
 // v4.0 — items report · pivot report builder · drafts in nav · follow-up (prepaid/accrued) screen
@@ -3349,9 +3492,8 @@ render = function () { const o = _render18.apply(this, arguments); try { const r
 
 // ---------- 1) ready report "f": purchases by grocery item
 READY.push(['f', 'مشتريات الأصناف']);
-const _readyData19 = readyData;
-readyData = function (b, tab, PR) {
-  if (tab !== 'f') return _readyData19.apply(this, arguments);
+readyData = hook('readyData', readyData, function (next, b, tab, PR) {
+  if (tab !== 'f') return next.apply(this, [].slice.call(arguments, 1));
   const out = { tables: [], kpis: [], sheets: [], note: '' };
   const tagAccs = b.accounts.filter((a) => a.tags && !a.group && (!UI.rdTagAcc || a.id === UI.rdTagAcc)); const TA = new Set(tagAccs.map((a) => a.id));
   const nm = (k) => k === '_' ? '(بدون صنف)' : k;
@@ -3389,15 +3531,13 @@ readyData = function (b, tab, PR) {
   const top = keys.filter((k) => k !== '_').slice(0, 3);
   out.kpis = [['إجمالي المشتريات', G, S('كل الأصناف', G, FT('*', '*'))]].concat(top.map((k) => ['الأعلى: ' + k, tot(k), S(k, tot(k), FT(k, '*'))]));
   return out;
-};
-const _vReady19 = vReady;
-vReady = function (r) {
-  let h = _vReady19(r); if ((UI.readyTab || 'a') !== 'f') return h; const b = book(r.cid);
+});
+vReady = hook('vReady', vReady, function (next, r) {
+  let h = next(r); if ((UI.readyTab || 'a') !== 'f') return h; const b = book(r.cid);
   const ctl = '<div class="card row noprint" style="gap:10px;flex-wrap:wrap;padding:12px 14px"><label class="row" style="gap:6px">البند<select class="in" id="rfAcc" style="width:auto"><option value="">كل البنود اللي ليها أصناف</option>' + b.accounts.filter((a) => a.tags && !a.group).map((a) => '<option value="' + a.id + '"' + (a.id === UI.rdTagAcc ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</select></label><div class="chips"><button class="chip' + (UI.rdTagView !== 'months' ? ' on' : '') + '" data-rfv="br">حسب الفرع</button><button class="chip' + (UI.rdTagView === 'months' ? ' on' : '') + '" data-rfv="months">حسب الشهور</button></div></div>';
   const i = h.indexOf('<div class="card noprint per'); return i < 0 ? h.replace('<div class="grid g-kpi">', ctl + '<div class="grid g-kpi">') : h.slice(0, i) + ctl + h.slice(i);
-};
-const _afterReady19 = AFTER.ready;
-AFTER.ready = (r) => { _afterReady19(r); const s = $('#rfAcc'); if (s) s.onchange = () => { UI.rdTagAcc = s.value; render(); }; $$('[data-rfv]').forEach((x) => x.onclick = () => { UI.rdTagView = x.dataset.rfv; render(); }); };
+});
+AFTER.ready = hook('AFTER.ready', AFTER.ready, (next, r) => { next(r); const s = $('#rfAcc'); if (s) s.onchange = () => { UI.rdTagAcc = s.value; render(); }; $$('[data-rfv]').forEach((x) => x.onclick = () => { UI.rdTagView = x.dataset.rfv; render(); }); });
 
 // ---------- 2) pivot report builder ("صمّم تقريرك")
 const PV_DIMS = [['branch', 'الفرع'], ['month', 'الشهر'], ['week', 'الأسبوع'], ['day', 'اليوم'], ['group', 'مجموعة البنود'], ['acc', 'البند'], ['tag', 'الصنف'], ['channel', 'قناة البيع'], ['src', 'المصدر (اتدفع منين)'], ['kind', 'نوع القيد'], ['emp', 'الموظف']];
@@ -3563,8 +3703,7 @@ function migrateSavedReps(b) {
     b.settings.pivots = b.settings.pivots || []; old.forEach((x) => { const c = x.cfg || {}; if (b.settings.pivots.find((y) => y.name === x.name)) return; b.settings.pivots.push({ id: x.id || uid(), name: x.name, per: x.per, P: { meas: c.meas || 'exp', r: [c.rows === 'none' ? 'acc' : (c.rows || 'acc')], c: c.cols || 'none', f: {}, pct: '', sort: 'tot', hide0: true, heat: false, title: x.name, open: {} } }); });
     b.settings.pivotsMig = 1; } catch (e) { logErr(e, 'part19:220'); }
 }
-const _ensure19 = ensureSys2;
-ensureSys2 = function (b) { const o = _ensure19.apply(this, arguments); migrateSavedReps(b); return o; };
+ensureSys2 = hook('ensureSys2', ensureSys2, function (next, b) { const o = next.apply(this, [].slice.call(arguments, 1)); migrateSavedReps(b); return o; });
 
 // ---------- 4) drafts: nav item with a count, and a dashboard notice
 NAV.splice(NAV.findIndex((x) => x[0] === 'journal') + 1, 0, ['drafts', 'list', 'مسودات القيود']);
@@ -3617,9 +3756,8 @@ AFTER.follow = (r) => {
 };
 NAV.splice(NAV.findIndex((x) => x[0] === 'statement') + 1, 0, ['follow', 'list', 'متابعة المقدم والمستحق']);
 // dashboard notice
-const _vDash19 = vDash;
-vDash = function (r) {
-  const h = _vDash19(r); try {
+vDash = hook('vDash', vDash, function (next, r) {
+  const h = next(r); try {
     const b = book(r.cid); const F = fuData(b); const nd = (b.jdrafts || []).length; const old = F.acc.filter((x) => x.age > 30).length;
     const msgs = []; if (F.unsched.length) msgs.push('<b>' + F.unsched.length + '</b> مدفوع مقدمًا محتاج تسوية'); if (old) msgs.push('<b>' + old + '</b> مستحقات فاتت 30 يوم'); if (F.prevPayrollOpen) msgs.push('مرتبات ' + ymLabel(F.prevPayrollOpen) + ' لسه ما اترحّلتش');
     const end = +today().slice(8, 10) >= 25; let note = '';
@@ -3627,9 +3765,8 @@ vDash = function (r) {
     if (nd) note += '<a class="note" href="#/c/' + r.cid + '/drafts" style="display:block;text-decoration:none">عندك <b>' + nd + '</b> قيد في المسودات لسه ما اترحّلتش — اضغط لمراجعتها</a>';
     if (!note) return h; const i = h.indexOf('<div class="grid g-kpi">'); return i < 0 ? h : h.slice(0, i) + note + h.slice(i);
   } catch (e) { return h; }
-};
-const _render19 = render;
-render = function () { const o = _render19.apply(this, arguments); try { navDraftsFix(); } catch (e) { logErr(e, 'part19:288'); } return o; };
+});
+render = hook('render', render, function (next) { const o = next.apply(this, [].slice.call(arguments, 1)); try { navDraftsFix(); } catch (e) { logErr(e, 'part19:288'); } return o; });
 
 // ======================================================================
 // v4.1 — print/PDF dialog for reports · sticky first column · sidebar keeps its scroll ·
@@ -3686,14 +3823,13 @@ document.addEventListener('click', (ev) => {
 // ---------- sidebar keeps its scroll position across screens
 let _sideTop = 0;
 document.addEventListener('scroll', (ev) => { if (ev.target && ev.target.id === 'side') _sideTop = ev.target.scrollTop; }, true);
-const _render20 = render;
-render = function () {
+render = hook('render', render, function (next) {
   const s0 = $('#side'); if (s0) _sideTop = s0.scrollTop;
-  const o = _render20.apply(this, arguments);
+  const o = next.apply(this, [].slice.call(arguments, 1));
   const s1 = $('#side'); if (s1 && _sideTop) s1.scrollTop = _sideTop;
   try { enhanceAccFields(); } catch (e) { logErr(e, 'part20:62'); }
   return o;
-};
+});
 
 // ---------- pivot: ready-made starting points
 const PV_STARTS = [
@@ -3704,30 +3840,26 @@ const PV_STARTS = [
   ['المصروفات حسب المصدر', { meas: 'exp', r: ['src'], c: 'month' }],
   ['عدد مرات الصرف لكل بند', { meas: 'cnt', r: ['acc'], c: 'branch' }],
 ];
-const _vPivot20 = vPivot;
-vPivot = vReports = function (r) {
-  const h = _vPivot20(r);
+vPivot = vReports = hook('vPivot', vPivot, function (next, r) {
+  const h = next(r);
   const bar = '<div class="card noprint" style="padding:12px 14px"><div class="sub" style="margin-bottom:6px">ابدأ من تقرير جاهز (وبعدين عدّل عليه زي ما تحب)</div><div class="chips">' + PV_STARTS.map((x, i) => '<button class="chip" data-pvst="' + i + '">' + esc(x[0]) + '</button>').join('') + '</div></div>';
   const i = h.indexOf('<div class="card grid noprint" style="gap:12px">'); return i < 0 ? h : h.slice(0, i) + bar + h.slice(i);
-};
-const _afterRep20 = AFTER.reports;
-AFTER.reports = (r) => {
-  _afterRep20(r); const b = book(r.cid);
+});
+AFTER.reports = hook('AFTER.reports', AFTER.reports, (next, r) => {
+  next(r); const b = book(r.cid);
   $$('[data-pvst]').forEach((x) => x.onclick = () => { const [nm, cfg] = PV_STARTS[+x.dataset.pvst]; const P = pvDefault(r.cid); Object.assign(P, { meas: cfg.meas, r: cfg.r.slice(), c: cfg.c, title: nm });
     if (cfg.tagOnly) P.f = { acc: b.accounts.filter((a) => a.tags && !a.group).map((a) => a.id) }; if (cfg.c === 'day' && (!UI.per || UI.per.p === 'last3' || UI.per.p === 'year')) UI.per = { p: 'cur' }; UI.pv = P; render(); });
-};
+});
 
 // ---------- ready reports: filters by branch / sales channel / item (combinable)
-const _iter20 = iterLines;
-iterLines = function (b, f) {
-  const L = _iter20(b, f); const F = UI.rdF; const r = route();
+iterLines = hook('iterLines', iterLines, function (next, b, f) {
+  const L = next(b, f); const F = UI.rdF; const r = route();
   if (r.page !== 'ready' || !F || !(F.br || F.ch || F.acc)) return L;
   const AS = F.acc ? new Set(ddLeaves(b, F.acc)) : null;
   return L.filter(({ e, l }) => (!F.br || (l.b || '_') === F.br) && (!F.ch || (lineCh(b, l) || ((b.channels || []).find((c) => c.sales === l.a) || {}).id) === F.ch) && (!AS || AS.has(l.a)));
-};
-const _vReady20 = vReady;
-vReady = function (r) {
-  const h = _vReady20(r); const b = book(r.cid); const F = UI.rdF = UI.rdF || {};
+});
+vReady = hook('vReady', vReady, function (next, r) {
+  const h = next(r); const b = book(r.cid); const F = UI.rdF = UI.rdF || {};
   const opt = (list, v, l0) => '<option value="">' + l0 + '</option>' + list.map(([k, l]) => '<option value="' + esc(k) + '"' + (k === v ? ' selected' : '') + '>' + esc(l) + '</option>').join('');
   const accs = b.accounts.filter((a) => (a.type === 'expense' || a.type === 'revenue') && (a.level === 3 || !a.group)).sort((x, y) => String(x.code).localeCompare(String(y.code))).map((a) => [a.id, (a.group ? '▸ ' : '') + a.name]);
   const on = F.br || F.ch || F.acc;
@@ -3737,9 +3869,8 @@ vReady = function (r) {
     '<label class="f" style="width:auto">البند<select class="in" data-rdf="acc" style="width:auto;max-width:240px">' + opt(accs, F.acc, 'كل البنود') + '</select></label>' +
     (on ? '<button class="btn sm" id="rdfClr">مسح الفلاتر</button><span class="tag w">التقرير متفلتر</span>' : '') + '</div>';
   const i = h.indexOf('<div class="grid g-kpi">'); return i < 0 ? h : h.slice(0, i) + bar + h.slice(i);
-};
-const _afterReady20 = AFTER.ready;
-AFTER.ready = (r) => { _afterReady20(r); $$('[data-rdf]').forEach((x) => x.onchange = () => { UI.rdF[x.dataset.rdf] = x.value; render(); }); const c = $('#rdfClr'); if (c) c.onclick = () => { UI.rdF = {}; render(); }; };
+});
+AFTER.ready = hook('AFTER.ready', AFTER.ready, (next, r) => { next(r); $$('[data-rdf]').forEach((x) => x.onchange = () => { UI.rdF[x.dataset.rdf] = x.value; render(); }); const c = $('#rdfClr'); if (c) c.onclick = () => { UI.rdF = {}; render(); }; });
 
 // ---------- one entry as a printable page (PDF)
 function entryPdfHtml(cid, id) {
@@ -3765,18 +3896,16 @@ function entryPdfMany(cid, ids) {
   setTimeout(() => window.print(), 60);
 }
 function entryPdf(cid, id) { entryPdfMany(cid, [id]); }
-const _showEntry20 = showEntry;
-showEntry = function (cid, id) {
-  const o = _showEntry20.apply(this, arguments);
+showEntry = hook('showEntry', showEntry, function (next, cid, id) {
+  const o = next.apply(this, [].slice.call(arguments, 1));
   setTimeout(() => { const ed = $('#mEdit'); const row = ed ? ed.parentElement : $('.box .row:last-child'); if (row && !$('#mPdf')) { row.insertAdjacentHTML('beforeend', '<button class="btn" id="mPdf">' + ic('print', 16) + 'PDF / طباعة</button>'); $('#mPdf').onclick = () => { closeModal(); entryPdf(cid, id); }; } }, 30);
   return o;
-};
-const _svModal20 = svModal;
-svModal = function (cid, es, edited) {
-  const o = _svModal20.apply(this, arguments);
+});
+svModal = hook('svModal', svModal, function (next, cid, es, edited) {
+  const o = next.apply(this, [].slice.call(arguments, 1));
   setTimeout(() => { const nw = $('#svNew'); if (nw && !$('#svPdf')) { nw.insertAdjacentHTML('beforebegin', '<button class="btn" id="svPdf">' + ic('print', 16) + 'PDF / طباعة</button>'); $('#svPdf').onclick = () => { closeModal(); if (es.length === 1) entryPdf(cid, es[0].id); else entryPdfMany(cid, es.map((x) => x.id)); }; } }, 30);
   return o;
-};
+});
 // ---------- leaving a form drops an unfinished edit (next visit starts a fresh entry)
 const FORM_STATE = { expense: () => EXP, revenue: () => REV, transfer: () => TRF, collect: () => TRF, journal: () => JR };
 let _prevPage20 = route().page;
@@ -3828,12 +3957,9 @@ window.addEventListener('scroll', () => { const l = $('.acx-list'); if (l && doc
 const LSx = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { logErr(e, 'part21:2'); } } };
 const isViewer = () => typeof Cloud !== 'undefined' && !!Cloud.ro;
 function betaShared(cid) { const b = cid && book(cid); return !!(b && b.settings && b.settings.betaAll); }
-function betaOn(cid) {
-  if (LSx.get('hesabat-beta', '1') === '0') return false;
-  if (!isViewer()) return true;
-  if (cid) return betaShared(cid);
-  return DB.companies.some((c) => betaShared(c.id));
-}
+// the new look is the only look now, for the editor and every viewer (4.8). The old look's code is still in the
+// earlier parts and will be removed once the new one has run for everyone for a while.
+function betaOn() { return true; }
 const darkOn = () => LSx.get('hesabat-dark', '0') === '1';
 const denseOn = () => LSx.get('hesabat-dense', '0') === '1';
 const fpar = (v) => (v < -0.004 ? '(' + f2(-v) + ')' : f2(v)); // accounting style: negatives in parentheses
@@ -3968,22 +4094,20 @@ body.beta.dark .fav{background:#3A2F12;border-color:#6B5520;color:#F5D98C}
 
 // ---------- body classes + sidebar tools + phone bar, on every render
 let RENDERING21 = 0;
-const _render21 = render;
-render = function () {
+render = hook('render', render, function (next) {
   const r = route(); const on = betaOn(r.cid);
   document.body.classList.toggle('beta', on);
   document.body.classList.toggle('dark', on && darkOn());
   document.body.classList.toggle('dense', on && denseOn());
-  RENDERING21++; let o; try { o = _render21.apply(this, arguments); } finally { RENDERING21--; }
+  RENDERING21++; let o; try { o = next.apply(this, [].slice.call(arguments, 1)); } finally { RENDERING21--; }
   try { betaChrome(r, on); } catch (e) { ERRORS.push({ t: new Date().toISOString(), m: 'beta: ' + e.message, s: e.stack }); }
   return o;
-};
+});
 function betaChrome(r, on) {
   const side = $('#side'), st = $('#status');
   if (side && st && !$('.btools', side)) {
     let h = '';
     if (on) h += '<button data-bt="search" title="بحث شامل (Ctrl+K)">' + ic('search', 15) + 'بحث <kbd>Ctrl K</kbd></button><button data-bt="dark" class="' + (darkOn() ? 'on' : '') + '">' + (darkOn() ? '☀ نهاري' : '☾ ليلي') + '</button>';
-    if (!isViewer()) h += '<button data-bt="beta" class="' + (on ? 'on' : '') + '" title="الشكل الجديد يظهر لك انت بس لحد ما تفعّله للمشاهدين من الإعدادات">' + (on ? 'الشكل الجديد ✓' : 'جرّب الشكل الجديد') + '</button>';
     if (h) st.insertAdjacentHTML('beforebegin', '<div class="btools noprint">' + h + '</div>');
   }
   $$('[data-bt]').forEach((x) => x.onclick = () => {
@@ -4006,18 +4130,16 @@ function betaChrome(r, on) {
 if (!ICON.search) ICON.search = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
 
 // ---------- settings: share the new look/tools with the owner & manager
-const _vSet21 = vSettings;
-vSettings = function (r) {
-  const h = _vSet21(r); if (isViewer()) return h;
+vSettings = hook('vSettings', vSettings, function (next, r) {
+  const h = next(r); if (isViewer() || betaOn()) return h; // nothing to switch any more
   const b = book(r.cid); const on = !!(b.settings && b.settings.betaAll);
   const card = '<div class="card grid" style="gap:10px" id="betaCard"><div class="row"><h2 class="sp">المزايا الجديدة (الشكل الجديد والأدوات)</h2><button class="toggle' + (on ? ' on' : '') + '" id="betaAll"><i></i>إظهار المزايا الجديدة للمشاهدين</button></div><div class="sub" style="line-height:1.8">' + (on ? 'المالك والمدير بيشوفوا الشكل الجديد دلوقتي.' : 'الشكل الجديد والأدوات الجديدة ظاهرين لك انت بس. لما تخلّص تجربتها شغّل الزرار ده، فيظهروا للمالك والمدير كمان.') + '</div></div>';
   const i = h.indexOf('<div class="card'); return i < 0 ? h : h.slice(0, i) + card + h.slice(i);
-};
-const _afterSet21 = AFTER.settings;
-AFTER.settings = (r) => {
-  _afterSet21(r);
+});
+AFTER.settings = hook('AFTER.settings', AFTER.settings, (next, r) => {
+  next(r);
   const t = $('#betaAll'); if (t) t.onclick = () => { const b = book(r.cid); b.settings = b.settings || {}; b.settings.betaAll = !b.settings.betaAll; save(); toast(b.settings.betaAll ? 'المزايا الجديدة بقت ظاهرة للمشاهدين' : 'المزايا الجديدة رجعت ليك انت بس'); render(); };
-};
+});
 
 // ---------- dashboard (أبو جداول): figure strip with comparisons, sales calendar, wallets, branches, top items
 const shiftDay = (d, n) => { const k = addMonths(d.slice(0, 7), n); const ld = lastDay(k); const dd = k + '-' + d.slice(8, 10); return dd > ld ? ld : dd; };
@@ -4101,10 +4223,7 @@ function vDashB(r) {
     '<div class="card"><div class="bh"><h2>الفلوس فين دلوقتي</h2><a class="sub" href="#/c/' + c.id + '/wallets">التفاصيل</a></div>' + wl + '</div></div>' +
     '<div class="bgrid2">' + (brT || '') + topH + '</div>');
 }
-const _vDash21 = vDash;
-vDash = function (r) { return betaOn(r.cid) ? vDashB(r) : _vDash21(r); };
-const _afterDash21 = AFTER.dash;
-AFTER.dash = (r) => { _afterDash21(r); };
+vDash = hook('vDash', vDash, function (next, r) { return betaOn(r.cid) ? vDashB(r) : next(r); });
 
 // ---------- entries ledger: grouped by day, coloured edge by type, row actions
 function kindCls(e) { if (e.kind === 'exp' && e.meta && e.meta.advance) return 'ka'; return { exp: 'ke', amort: 'ke', rev: 'kr', trf: 'kt', payroll: 'ka', salpay: 'ka' }[e.kind] || 'kj'; }
@@ -4114,9 +4233,8 @@ function entrySource(b, e) {
   if (e.kind === 'rev') { const n = e.lines.filter((l) => l.dr > 0).length; return n > 1 ? n + ' قنوات' : ''; }
   return '';
 }
-const _et21 = entriesTable;
-entriesTable = function (b, cid, list, opts) {
-  if (!betaOn(cid)) return _et21.apply(this, arguments);
+entriesTable = hook('entriesTable', entriesTable, function (next, b, cid, list, opts) {
+  if (!betaOn(cid)) return next.apply(this, [].slice.call(arguments, 1));
   if (!list.length) return '<div class="empty">مفيش حركات في الاختيار ده.</div>';
   const acts = opts && opts.actions && !isViewer(); const cols = acts ? 6 : 5;
   const byDay = {}; list.forEach((e) => { (byDay[e.date] = byDay[e.date] || []).push(e); });
@@ -4129,25 +4247,22 @@ entriesTable = function (b, cid, list, opts) {
       (acts ? '<td class="l noprint hide-m"><span class="ra"><button class="btn sm" data-edit="' + e.id + '">تعديل</button> <button class="btn sm" data-dup="' + e.id + '">كرّر</button> <button class="btn sm r" data-del="' + e.id + '">حذف</button></span></td>' : '') + '</tr>';
   });
   return h + '</tbody></table></div>';
-};
-const _bindET21 = bindEntryTable;
-bindEntryTable = function (cid) { _bindET21(cid); $$('[data-dup]').forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); dupEntry(cid, x.dataset.dup); }); };
+});
+bindEntryTable = hook('bindEntryTable', bindEntryTable, function (next, cid) { next(cid); $$('[data-dup]').forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); dupEntry(cid, x.dataset.dup); }); });
 // head of "all entries": density + trash
-const _vEnt21 = vEntries;
-vEntries = function (r) {
-  let h = _vEnt21(r); if (!betaOn(r.cid)) return h;
+vEntries = hook('vEntries', vEntries, function (next, r) {
+  let h = next(r); if (!betaOn(r.cid)) return h;
   const b = book(r.cid); trashPurge(b); const nT = (b.trash || []).length;
   const extra = '<div class="seg" title="شكل الجدول"><button class="' + (denseOn() ? '' : 'on') + '" data-dense="0">مريح</button><button class="' + (denseOn() ? 'on' : '') + '" data-dense="1">مضغوط</button></div>' + (isViewer() ? '' : '<button class="btn" id="trashBtn">' + ic('trash', 16) + 'المحذوفات' + (nT ? ' (' + nT + ')' : '') + '</button>');
   h = h.replace('<button class="btn" id="enCsv">', extra + '<button class="btn" id="enCsv">');
   h = h.replace('placeholder="بحث: بند، صنف، ملاحظة، رقم…"', 'placeholder="ابحث في الحركات دي: بند، صنف، ملاحظة، رقم… (وللبحث في كل حاجة Ctrl K)"');
   return h;
-};
-const _afterEnt21 = AFTER.entries;
-AFTER.entries = (r) => {
-  _afterEnt21(r);
+});
+AFTER.entries = hook('AFTER.entries', AFTER.entries, (next, r) => {
+  next(r);
   $$('[data-dense]').forEach((x) => x.onclick = () => { LSx.set('hesabat-dense', x.dataset.dense); render(); });
   const t = $('#trashBtn'); if (t) t.onclick = () => showTrash(r.cid);
-};
+});
 
 // ---------- duplicate an entry: opens its own form with today's date, nothing is saved until you press save
 function dupEntry(cid, id) {
@@ -4162,27 +4277,24 @@ function dupEntry(cid, id) {
   else { JR = { cid, date: t, memo: e.memo || '', open: false, lines: e.lines.map((l) => ({ a: l.a, b: l.b || '', dr: l.dr || '', cr: l.cr || '', tag: l.tag || '', n: l.n, ch: l.ch, emp: l.emp, sec: l.sec })) }; go('#/c/' + cid + '/journal'); }
   setTimeout(() => toast('نسخة جديدة بتاريخ النهارده — غيّر اللي محتاج واحفظ'), 350);
 }
-const _showEntry21 = showEntry;
-showEntry = function (cid, id) {
-  _showEntry21(cid, id);
+showEntry = hook('showEntry', showEntry, function (next, cid, id) {
+  next(cid, id);
   if (!betaOn(cid) || isViewer()) return;
   const ed = $('#modal #mEdit'); if (ed && !$('#modal #mDup')) { ed.insertAdjacentHTML('beforebegin', '<button class="btn p" id="mDup">كرّر بتاريخ النهارده</button>'); $('#modal #mDup').onclick = () => { closeModal(); dupEntry(cid, id); }; }
-};
+});
 
 // ---------- trash: deleted entries stay 30 days and can be restored with the same number
 const TRASH_DAYS = 30;
 function trashPurge(b) { if (!b.trash || !b.trash.length) return; const lim = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString(); const n = b.trash.length; b.trash = b.trash.filter((x) => x.at >= lim); if (b.trash.length !== n) save(); }
-const _dwl21 = deleteWithLinks;
-deleteWithLinks = function (cid, id) {
+deleteWithLinks = hook('deleteWithLinks', deleteWithLinks, function (next, cid, id) {
   try { if (betaOn(cid)) { const b = book(cid); const gone = b.entries.filter((e) => e.id === id || e.link === id); if (gone.length) { b.trash = b.trash || []; b.trash.push({ at: new Date().toISOString(), id, es: JSON.parse(JSON.stringify(gone)) }); trashPurge(b); } } } catch (e) { logErr(e, 'part21:351'); }
-  return _dwl21.apply(this, arguments);
-};
-const _confirm21 = confirmBox;
-confirmBox = function (msg, okLabel, fn, danger) {
+  return next.apply(this, [].slice.call(arguments, 1));
+});
+confirmBox = hook('confirmBox', confirmBox, function (next, msg, okLabel, fn, danger) {
   const r = route();
   if (r.cid && betaOn(r.cid) && typeof msg === 'string' && msg.includes('نهائيًا؟') && msg.includes('هل تريد حذف الحركة')) msg = msg.replace('نهائيًا؟', '؟').replace(/<span class="sub">\(تتوفر نسخة احتياطية[^<]*\)<\/span>/, '<span class="sub">هتروح سلة المحذوفات، وتقدر ترجّعها خلال 30 يوم من شاشة "كل الحركات".</span>');
-  return _confirm21(msg, okLabel, fn, danger);
-};
+  return next(msg, okLabel, fn, danger);
+});
 function showTrash(cid) {
   const b = book(cid); trashPurge(b); const L = (b.trash || []).slice().reverse();
   const ago = (s) => { const d = Math.floor((Date.now() - new Date(s)) / 864e5); return d <= 0 ? 'النهارده ' + new Date(s).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' }) : d === 1 ? 'امبارح' : 'من ' + d + ' أيام'; };
@@ -4206,17 +4318,15 @@ function showTrash(cid) {
 
 // ---------- favourites on the expense screen (item + source + branch in one tap)
 const favList = (b) => (b.settings && b.settings.favs) || [];
-const _vExp21 = vExpense;
-vExpense = function (r) {
-  const h = _vExp21(r);
+vExpense = hook('vExpense', vExpense, function (next, r) {
+  const h = next(r);
   if (!betaOn(r.cid) || isViewer() || UI.expTab === 'bulk' || (EXP && EXP.editId)) return h;
   const b = book(r.cid); const F = favList(b);
   const chips = '<div class="favs noprint" aria-label="المفضّلة">' + F.map((f) => '<span class="fav" data-fav="' + f.id + '" role="button" tabindex="0">⭐ ' + esc(f.n) + '<button class="x" data-favx="' + f.id + '" aria-label="شيل من المفضّلة" title="شيل من المفضّلة">×</button></span>').join('') + '<button class="fav add" id="favAdd">☆ احفظ كمفضّلة</button></div>';
   const i = h.indexOf('<div class="grid g-2" style="align-items:start">'); return i < 0 ? h : h.slice(0, i) + chips + h.slice(i);
-};
-const _afterExp21 = AFTER.expense;
-AFTER.expense = (r) => {
-  _afterExp21(r);
+});
+AFTER.expense = hook('AFTER.expense', AFTER.expense, (next, r) => {
+  next(r);
   const b = book(r.cid);
   $$('[data-fav]').forEach((x) => { const use = (ev) => { if (ev.target.closest('[data-favx]')) return; const f = favList(b).find((y) => y.id === x.dataset.fav); if (!f) return; Object.assign(EXP, { etype: 'paid', mode: 'single', acc: f.acc, src: f.src, br: f.br, tag: f.tag || '', emp: f.emp || '', advance: !!f.advance }); render(); setTimeout(() => { const a = $('[data-f="amount"]'); if (a) a.focus(); }, 30); }; x.onclick = use; x.onkeydown = (ev) => { if (ev.key === 'Enter') use(ev); }; });
   $$('[data-favx]').forEach((x) => x.onclick = (ev) => { ev.stopPropagation(); b.settings.favs = favList(b).filter((y) => y.id !== x.dataset.favx); save(); render(); });
@@ -4229,7 +4339,7 @@ AFTER.expense = (r) => {
       $('#favOk', m).onclick = ok; n.onkeydown = (ev) => { if (ev.key === 'Enter') ok(); };
     });
   };
-};
+});
 
 // ---------- calculator inside any amount field: type 55+64.5 and it's computed when you leave the field
 function calcEval(s) {
@@ -4318,9 +4428,8 @@ function closeSteps(cid, M) {
   return S;
 }
 function walletSigned2(b, a, upto) { const v = accBalance(b, a.id, upto); return a.type === 'liability' ? -v : v; }
-const _vClose21 = vClose;
-vClose = function (r) {
-  const h = _vClose21(r); if (!betaOn(r.cid) || isViewer()) return h;
+vClose = hook('vClose', vClose, function (next, r) {
+  const h = next(r); if (!betaOn(r.cid) || isViewer()) return h;
   const c = company(r.cid), b = book(r.cid); const cm = ym(today());
   const def = c.lock ? (addMonths(c.lock, 1) > cm ? cm : addMonths(c.lock, 1)) : addMonths(cm, -1);
   if (!UI.wzM || UI.wzCid !== r.cid) { UI.wzM = def; UI.wzCid = r.cid; }
@@ -4335,10 +4444,9 @@ vClose = function (r) {
     '<div class="wz"><div class="grid" style="gap:4px;align-content:start">' + steps + '</div><div class="grid" style="gap:14px"><div class="card" style="padding:16px"><div class="bh"><h2>مطابقة الأرصدة — رصيد ' + (+LD.slice(8)) + '/' + (+LD.slice(5, 7)) + '</h2><span class="sub">اكتب الرصيد الحقيقي من كشف البنك أو بعد عدّ الخزينة</span></div><div class="tw">' + rec + '</div></div>' +
     '<div class="card wzl grid" style="gap:10px"><h2>' + (locked ? ymLabel(M) + ' مقفول ✓' : 'بعد الخطوات كلها') + '</h2><div class="sub" style="line-height:1.8">' + (locked ? 'أي حركة جديدة أو تعديل بتاريخ الشهر ده هيسألك الأول ويتسجّل في قائمة التعديلات تحت.' : 'الشهر هيتقفل، ومحدش يقدر يعدّل فيه غير بعد تأكيد، وأي تعديل يتسجّل في القائمة تحت.' + (nW ? ' <b style="color:#F5C969">لسه فيه ' + nW + ' خطوة محتاجة مراجعة</b> — تقدر تقفل برضه لو متأكد.' : '')) + '</div>' + (locked ? '' : '<div class="row"><button class="btn" id="wzLock" style="background:var(--gold);border-color:var(--gold);color:#17202E;font-weight:700">اقفل ' + esc(MONTHS[+M.slice(5) - 1]) + '</button></div>') + '</div></div></div></div>';
   const i = h.indexOf('<div class="note">'); return i < 0 ? h : h.slice(0, i) + wz + h.slice(i);
-};
-const _afterClose21 = AFTER.close;
-AFTER.close = (r) => {
-  _afterClose21(r); const b = book(r.cid), c = company(r.cid);
+});
+AFTER.close = hook('AFTER.close', AFTER.close, (next, r) => {
+  next(r); const b = book(r.cid), c = company(r.cid);
   const s = $('#wzM'); if (s) s.onchange = () => { UI.wzM = s.value; render(); };
   $$('[data-wzgo]').forEach((x) => x.onclick = () => { if (x.dataset.wzm) { UI.payM = x.dataset.wzm; UI.payTab = 'sheet'; } go('#/c/' + r.cid + '/' + x.dataset.wzgo); });
   $$('[data-rc]').forEach((el) => el.addEventListener('change', () => { b.recon = b.recon || {}; b.recon[UI.wzM] = b.recon[UI.wzM] || {}; if (el.value.trim() === '') delete b.recon[UI.wzM][el.dataset.rc]; else b.recon[UI.wzM][el.dataset.rc] = String(r2(num(el.value))); save(); const y = window.scrollY; render(); window.scrollTo(0, y); }));
@@ -4346,7 +4454,7 @@ AFTER.close = (r) => {
     JR = { cid: r.cid, date: lastDay(M), memo: 'فرق مطابقة ' + a.name + ' — ' + ymLabel(M), open: false, lines: [v > 0 ? { a: a.id, b: '', dr: String(v), cr: '' } : { a: a.id, b: '', dr: '', cr: String(-v) }, v > 0 ? { a: '', b: '', dr: '', cr: String(v) } : { a: '', b: '', dr: String(-v), cr: '' }] };
     go('#/c/' + r.cid + '/journal'); setTimeout(() => toast('اختار الحساب التاني (زي فروقات الخزينة أو مصروف بنكي) واحفظ'), 400); });
   const lk = $('#wzLock'); if (lk) lk.onclick = () => { const M = UI.wzM; confirmBox('هتقفل الشهور لحد ' + ymLabel(M) + '. أي تعديل بعد كده هيسألك الأول ويتسجّل في قائمة التعديلات.', 'اقفل', () => { if (!c.lock || M > c.lock) c.lock = M; save(); toast('تم إقفال ' + ymLabel(M) + ' ✓'); UI.wzM = addMonths(M, 1) > ym(today()) ? M : addMonths(M, 1); render(); }); };
-};
+});
 
 // ---------- employee field wherever a salaries / advances / salaries-payable account is picked
 function isEmpAcc(b, id) {
@@ -4358,38 +4466,34 @@ function empSelect(b, sel, attrs) {
   return '<select class="in" ' + attrs + '><option value="">— الموظف —</option>' + (b.employees || []).filter((x) => x.active !== false || empStillOpen(b, x) || x.id === sel).map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name + (x.active === false ? ' (متوقف)' : '')) + '</option>').join('') + '</select>';
 }
 // manual entry: the 3rd column (صنف البقالة) becomes "الموظف" on those lines
-const _afterJr21 = AFTER.journal;
-AFTER.journal = (r) => {
+AFTER.journal = hook('AFTER.journal', AFTER.journal, (next, r) => {
   const b = book(r.cid), J = JR;
   if (J && !isViewer()) {
     let any = false;
     J.lines.forEach((l, i) => { if (!isEmpAcc(b, l.a)) return; const sel = $('select[data-l="' + i + '"][data-k="a"]'); const td = sel && sel.closest('tr') && sel.closest('tr').children[2]; if (!td) return; any = true; td.innerHTML = empSelect(b, l.emp, 'data-l="' + i + '" data-k="emp" data-empl="' + i + '"'); });
     if (any) { const th = $$('#root thead th')[2]; if (th) th.textContent = 'صنف / موظف'; }
   }
-  _afterJr21(r);
+  next(r);
   $$('[data-empl]').forEach((el) => el.addEventListener('change', () => { const l = JR.lines[+el.dataset.empl]; const e = empOf(b, el.value); l.emp = el.value || undefined; if (e) { l.b = e.branch || l.b; if (!l.n) l.n = e.name; } render(); }));
-};
+});
 // bulk "today's expenses": same for salary items
-const _bulkExp21 = bulkExp;
-bulkExp = function (cid, date, x) { const E = _bulkExp21(cid, date, x); if (x.emp) E.emp = x.emp; return E; };
-const _afterExp21b = AFTER.expense;
-AFTER.expense = (r) => {
+bulkExp = hook('bulkExp', bulkExp, function (next, cid, date, x) { const E = next(cid, date, x); if (x.emp) E.emp = x.emp; return E; });
+AFTER.expense = hook('AFTER.expense', AFTER.expense, (next, r) => {
   const b = book(r.cid);
   if (UI.expTab === 'bulk' && BULK && BULK.cid === r.cid && !(EXP && EXP.editId)) {
     let any = false;
     BULK.rows.forEach((x, i) => { if (!isEmpAcc(b, x.acc)) { delete x.emp; return; } const sel = $('select[data-r="' + i + '"][data-k="acc"]'); const td = sel && sel.closest('tr') && sel.closest('tr').children[6]; if (!td) return; any = true; td.innerHTML = empSelect(b, x.emp, 'data-bemp="' + i + '"'); });
     if (any) { const th = $$('table.bulk thead th')[6]; if (th) th.textContent = 'صنف / موظف'; }
   }
-  _afterExp21b(r);
+  next(r);
   $$('[data-bemp]').forEach((el) => el.onchange = () => { const x = BULK.rows[+el.dataset.bemp]; x.emp = el.value; const e = empOf(b, el.value); if (e && e.branch) x.br = e.branch; render(); });
-};
+});
 // drafts from Excel
-const _afterDr21 = AFTER.drafts;
-AFTER.drafts = (r) => {
+AFTER.drafts = hook('AFTER.drafts', AFTER.drafts, (next, r) => {
   const b = book(r.cid);
   (b.jdrafts || []).forEach((d) => d.lines.forEach((l, j) => { if (!isEmpAcc(b, l.a)) return; const sel = $('select[data-dl="' + d.id + ':' + j + '"][data-k="a"]'); const td = sel && sel.closest('tr') && sel.closest('tr').children[3]; if (!td) return; td.innerHTML = empSelect(b, l.emp, 'data-dl="' + d.id + ':' + j + '" data-k="emp"') + (l.empN && !l.emp ? '<div class="sub" style="color:var(--bad)">«' + esc(l.empN) + '» مش موجود</div>' : ''); }));
-  _afterDr21(r);
-};
+  next(r);
+});
 draftPost = function (cid, ids) { // same as before, plus the employee on each line
   const b = book(cid); const L = (b.jdrafts || []).filter((d) => ids.includes(d.id) && draftCheck(b, d).ok);
   if (!L.length) return;
@@ -4407,9 +4511,8 @@ draftPost = function (cid, ids) { // same as before, plus the employee on each l
   });
 };
 // Excel template: extra column "الموظف" with a drop-down; read back on upload
-const _dlTpl21 = downloadJournalTemplate;
-downloadJournalTemplate = function (cid) {
-  const b = book(cid); if (!betaOn(cid) || !(b.employees || []).length) return _dlTpl21(cid);
+downloadJournalTemplate = hook('downloadJournalTemplate', downloadJournalTemplate, function (next, cid) {
+  const b = book(cid); if (!betaOn(cid) || !(b.employees || []).length) return next(cid);
   const c = company(cid);
   const accs = leafAccs(b).sort((x, y) => x.code.localeCompare(y.code)).map((a) => a.name);
   const brs = allBranches(b).map((x) => x.name); const tags = b.tags.slice(); const emps = (b.employees || []).filter((x) => x.active !== false || empStillOpen(b, x)).map((x) => x.name);
@@ -4426,35 +4529,31 @@ downloadJournalTemplate = function (cid) {
   ], [{ name: 'qAccounts', ref: "'القوائم'!$A$2:$A$" + Math.max(2, accs.length + 1) }, { name: 'qBranches', ref: "'القوائم'!$B$2:$B$" + Math.max(2, brs.length + 1) }, { name: 'qTags', ref: "'القوائم'!$C$2:$C$" + Math.max(2, tags.length + 1) }, { name: 'qEmps', ref: "'القوائم'!$D$2:$D$" + Math.max(2, emps.length + 1) }]);
   saveBytes('نموذج قيد — ' + c.name + '.xlsx', bytes, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   toast('تم تنزيل النموذج');
-};
+});
 let EMPROWS = null;
-const _impJx21 = importJournalXlsx;
-importJournalXlsx = async function (cid, file) {
+importJournalXlsx = hook('importJournalXlsx', importJournalXlsx, async function (next, cid, file) {
   EMPROWS = null;
   try { const rows = await readXlsxRows(file); const head = (rows[0] || []).map((x) => String(x || '').trim()); const ix = head.indexOf('الموظف'); if (ix >= 0) { EMPROWS = {}; rows.slice(1).forEach((r, k) => { const v = String(r[ix] || '').trim(); if (v) EMPROWS[k + 2] = v; }); } } catch (e) { logErr(e, 'part21:608'); }
-  return _impJx21(cid, file);
-};
-const _showImp21 = showImport;
-showImport = function () {
+  return next(cid, file);
+});
+showImport = hook('showImport', showImport, function (next) {
   const cid = JIMP && JIMP.cid; const b = cid && book(cid); const n0 = b ? (b.jdrafts || []).length : 0; const M = EMPROWS; EMPROWS = null;
-  const o = _showImp21.apply(this, arguments);
+  const o = next.apply(this, [].slice.call(arguments, 1));
   if (b && M) { (b.jdrafts || []).slice(n0).forEach((d) => d.lines.forEach((l) => { const v = M[l.row]; if (!v) return; const e = (b.employees || []).find((x) => nrm(x.name) === nrm(v)); if (e) { l.emp = e.id; if (!l.b && e.branch) l.b = e.branch; } else l.empN = v; })); save(); }
   return o;
-};
+});
 // ================= v4.3 — installment advances + notes on prepaid balances
 // ---- 1) advance paid back in N monthly installments
-const _expC22 = expCompute;
-expCompute = function (cid, E) {
-  const r = _expC22.apply(this, arguments);
+expCompute = hook('expCompute', expCompute, function (next, cid, E) {
+  const r = next.apply(this, [].slice.call(arguments, 1));
   if (r && r.adv && !r.err && betaOn(cid) && num(E.instN) > 1) {
     const n = Math.max(2, Math.min(36, Math.round(num(E.instN)))); const s = E.instS || addMonths(ym(E.date), 1);
     r.lines[0].inst = { n, s }; r.lines[0].n += ' — تتسدد على ' + n + ' شهور من ' + ymLabel(s);
   }
   return r;
-};
-const _vExp22 = vExpense;
-vExpense = function (r) {
-  let h = _vExp22(r);
+});
+vExpense = hook('vExpense', vExpense, function (next, r) {
+  let h = next(r);
   if (!betaOn(r.cid) || isViewer() || !EXP || !EXP.advance || !EXP.emp || UI.expTab === 'bulk') return h;
   const n = Math.round(num(EXP.instN)) || 1; const d = EXP.date || today(); const s = EXP.instS || addMonths(ym(d), 1);
   const amt = num(EXP.amount);
@@ -4464,7 +4563,7 @@ vExpense = function (r) {
   const k = h.indexOf('data-adv="0">مصروف مرتبات مباشر</button></div>'); if (k < 0) return h;
   const e = h.indexOf('</div>', k) + 6;
   return h.slice(0, e) + box + h.slice(e);
-};
+});
 // payroll suggestion for employees who have installment advances
 function advInstLines(b, empId, end, exM) {
   const A = sysAcc(b, 'advances'); const out = []; if (!A) return out;
@@ -4484,9 +4583,8 @@ function advSuggest(b, empId, m) {
   return Math.max(0, r2(due - settled));
 }
 const monthsBetween = (a, z) => (+z.slice(0, 4) - +a.slice(0, 4)) * 12 + (+z.slice(5, 7) - +a.slice(5, 7));
-const _payRows22 = payrollRows;
-payrollRows = function (b, m) {
-  const rows = _payRows22.apply(this, arguments);
+payrollRows = hook('payrollRows', payrollRows, function (next, b, m) {
+  const rows = next.apply(this, [].slice.call(arguments, 1));
   rows.forEach((x) => {
     if (x.o.adv !== undefined && x.o.adv !== '') return;
     if (!advInstLines(b, x.e.id, lastDay(m), m).length) return;
@@ -4494,22 +4592,20 @@ payrollRows = function (b, m) {
     x.adv = a; x.net = r2(x.gross - a);
   });
   return rows;
-};
+});
 
 // ---- 2) notes: what is each prepaid / entry about
-const _entryDesc22 = entryDesc;
-entryDesc = function (b, e) {
-  let s = _entryDesc22.apply(this, arguments);
+entryDesc = hook('entryDesc', entryDesc, function (next, b, e) {
+  let s = next.apply(this, [].slice.call(arguments, 1));
   try {
     if (e.kind === 'exp' && e.meta && e.meta.acc && (s === 'مصروف' || s.startsWith('مصروف —') || s.startsWith('مصروف ·'))) {
       const A = acc(b, e.meta.acc); if (A) { const L = e.lines.find((l) => l.tag); s = A.name + (L ? ' · ' + L.tag : '') + (e.memo ? ' — ' + e.memo : '') + (e.meta.etype === 'prepaid' ? ' (مقدم)' : ''); }
     }
   } catch (x) { }
   return s;
-};
-const _vFollow22 = vFollow;
-vFollow = function (r) {
-  let h = _vFollow22(r); if (!betaOn(r.cid)) return h;
+});
+vFollow = hook('vFollow', vFollow, function (next, r) {
+  let h = next(r); if (!betaOn(r.cid)) return h;
   const b = book(r.cid); const F = fuData(b); const fmt = (d) => d.slice(8) + '/' + d.slice(5, 7) + '/' + d.slice(2, 4);
   F.unsched.forEach((x) => {
     const L = []; b.entries.forEach((e) => e.lines.forEach((l) => { if (l.a === x.a.id) L.push({ e, l }); }));
@@ -4519,7 +4615,7 @@ vFollow = function (r) {
     h = h.slice(0, i) + '<tr><td style="white-space:normal"><b>' + esc(x.a.name) + '</b>' + det + '</td>' + h.slice(i + cell.length);
   });
   return h;
-};
+});
 // ---------- v4.5: تعديل إيراد قناة بالجملة (إكسيل)
 const BKC = { cid: null, plan: null };
 function bkcMonthEntries(b, m) {
@@ -4621,13 +4717,11 @@ function bkcApply() {
   };
   if (big) confirmBox('فيه ' + big + ' يوم تغييرهم كبير (أكتر من 50% أو إضافة مبلغ ليوم فاضي). متأكد إن الأرقام صح؟', 'متأكد، طبّق', run); else run();
 }
-const _vRev23 = vRevenue;
-vRevenue = function (r) {
-  let h = _vRev23.apply(this, arguments);
+vRevenue = hook('vRevenue', vRevenue, function (next, r) {
+  let h = next.apply(this, [].slice.call(arguments, 1));
   try { if (!isViewer() && !(REV && REV.editId)) h = h.replace('</h1></div>', '</h1></div><button class="btn sm noprint" id="bkcOpen">' + ic('up', 14) + 'تعديل قناة بالجملة (إكسيل)</button>'); } catch (e) { logErr(e, 'part23:105'); }
   return h;
-};
-const _aRev23 = AFTER.revenue;
-AFTER.revenue = (r) => { _aRev23(r); const x = $('#bkcOpen'); if (x) x.onclick = () => openBulkCh(r.cid); };
+});
+AFTER.revenue = hook('AFTER.revenue', AFTER.revenue, (next, r) => { next(r); const x = $('#bkcOpen'); if (x) x.onclick = () => openBulkCh(r.cid); });
 </script>
 </body></html>

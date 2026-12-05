@@ -1,0 +1,34 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isEditor() { return signedIn() && request.auth.token.email == 'hfouadbusiness@gmail.com' && request.auth.token.email_verified == true; }
+    function verified() { return signedIn() && request.auth.token.email_verified == true; }
+    function isViewer(cid) { return verified() && request.auth.token.email in get(/databases/$(database)/documents/companies/$(cid)).data.viewers; }
+
+    match /companies/{cid} {
+      allow read: if isEditor() || (verified() && request.auth.token.email in resource.data.viewers);
+      allow write: if isEditor();
+      match /docs/{doc} {
+        allow read: if isEditor() || isViewer(cid);
+        allow write: if isEditor();
+      }
+    }
+    // activity log: the editor and each company's viewers add their own lines (a stranger with a Google account can't);
+    // only the editor reads or deletes them
+    match /activity/{id} {
+      allow create: if verified()
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.cid is string
+        && (isEditor() || (request.resource.data.cid.size() > 0 && isViewer(request.resource.data.cid)))
+        && request.resource.data.keys().hasOnly(['email', 'name', 'role', 'act', 'detail', 'cid', 'co', 'at', 'dev'])
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 300;
+      allow read, delete: if isEditor();
+      allow update: if false;
+    }
+    match /backups/{d} {
+      allow read, write: if isEditor();
+      match /chunks/{i} { allow read, write: if isEditor(); }
+    }
+  }
+}
