@@ -191,7 +191,7 @@ tbody tr td{transition:background .15s}
 <div id="modal"></div>
 <script>
 'use strict';
-const APP_VERSION = '4.5.0';
+const APP_VERSION = '4.6.0';
 // ---------- helpers
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -213,6 +213,8 @@ const monthRange = (from, to) => { const out = []; let k = from; let g = 0; whil
 const num = (v) => { const x = parseFloat(String(v ?? '').replace(/,/g, '').replace(/[٠-٩]/g, (d) => '٠١٢٣٤٥٦٧٨٩'.indexOf(d))); return isFinite(x) ? x : 0; };
 
 const ERRORS = [];
+// silent failures are recorded (deduplicated, last 200) so problems can be traced from the data page
+function logErr(e, where) { try { const m = (where ? where + ': ' : '') + String(e && (e.message || e.code) || e); const last = ERRORS[ERRORS.length - 1]; if (last && last.m === m) { last.n = (last.n || 1) + 1; return; } ERRORS.push({ t: new Date().toISOString(), m }); if (ERRORS.length > 200) ERRORS.splice(0, ERRORS.length - 200); } catch (x) { } }
 window.addEventListener('error', (e) => { ERRORS.push({ t: new Date().toISOString(), m: String(e.message), s: (e.filename || '') + ':' + (e.lineno || '') }); });
 window.addEventListener('unhandledrejection', (e) => { ERRORS.push({ t: new Date().toISOString(), m: String(e.reason && e.reason.message || e.reason) }); });
 
@@ -409,7 +411,6 @@ function addEntry(cid, e) {
   e.id = uid(); e.no = ++b.seq; e.ts = new Date().toISOString();
   b.entries.push(e); save(); return e;
 }
-function deleteEntry(cid, id) { const b = book(cid); b.entries = b.entries.filter((e) => e.id !== id); save(); }
 
 // split amount by weights into rounded parts summing exactly
 function splitAmount(total, weights) {
@@ -520,7 +521,6 @@ function moveAccount(b, id, newParentId) {
   if (a.type === 'expense') { const setCat = (x) => { const l2 = ancestorAt(b, x, 2); x.cat = (l2 && l2.cat) || 'OP'; kids(b, x.id).forEach(setCat); }; setCat(a); }
   void old;
 }
-function descLeafIds(b, id) { const out = []; const walk = (x) => { if (!x.group) out.push(x.id); else kids(b, x.id).forEach(walk); }; walk(acc(b, id)); return out; }
 function totalsByAcc(b, upto, from) {
   const t = {}; b.entries.forEach((e) => { if (upto && e.date > upto) return; if (from && e.date < from) return; e.lines.forEach((l) => { const o = t[l.a] = t[l.a] || { d: 0, c: 0 }; o.d += l.dr; o.c += l.cr; }); });
   const roll = (x) => { if (!x.group) return t[x.id] || { d: 0, c: 0 }; const s = { d: 0, c: 0 }; kids(b, x.id).forEach((k) => { const v = roll(k); s.d += v.d; s.c += v.c; }); t[x.id] = s; return s; };
@@ -718,10 +718,6 @@ AFTER.new = () => {
 };
 // ---------- shared widgets
 const KIND = { exp: ['مصروف', 'w'], rev: ['إيراد', 'a'], trf: ['تحويل / سداد', ''], jr: ['قيد يدوي', ''], open: ['رصيد افتتاحي', ''], amort: ['استهلاك مقدم', 'w'], payroll: ['ترحيل مرتبات', 'w'], salpay: ['صرف رواتب', ''] };
-function monthOptions(b, sel) {
-  const last = ym(today()); const first = firstMonth(b) < last ? firstMonth(b) : addMonths(last, -11);
-  return monthRange(first, last).reverse().map((k) => '<option value="' + k + '"' + (k === sel ? ' selected' : '') + '>' + ymLabel(k) + '</option>').join('');
-}
 function accOptions(list, sel, empty) { return (empty ? '<option value="">' + empty + '</option>' : '') + list.map((a) => '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(a.name) + '</option>').join(''); }
 function brOptions(b, sel, empty, onlySell) { return (empty !== undefined ? '<option value="">' + empty + '</option>' : '') + (onlySell ? sellBranches(b) : allBranches(b)).map((x) => '<option value="' + x.id + '"' + (x.id === sel ? ' selected' : '') + '>' + esc(x.name) + '</option>').join(''); }
 function entryDesc(b, e) {
@@ -995,7 +991,7 @@ AFTER.expense = (r) => {
 // re-render but keep focus & caret in the field being typed in
 function refreshKeep(el) {
   const sel = el.dataset.f ? '[data-f="' + el.dataset.f + '"]' : el.dataset.pct ? '[data-pct="' + el.dataset.pct + '"]' : el.dataset.amt ? '[data-amt="' + el.dataset.amt + '"]' : null;
-  const pos = el.selectionStart; render(); if (sel) { const n = $(sel); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { } } }
+  const pos = el.selectionStart; render(); if (sel) { const n = $(sel); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { logErr(e, 'part5:142'); } } }
 }
 
 // ---------- daily revenue
@@ -1053,7 +1049,7 @@ AFTER.revenue = (r) => {
   const R = REV;
   $$('[data-f]').forEach((el) => { const k = el.dataset.f; el.addEventListener(k === 'memo' ? 'input' : 'change', () => { R[k] = el.value; if (k !== 'memo') render(); }); });
   $$('[data-amt]').forEach((el) => el.addEventListener('input', () => { R.amts[el.dataset.amt] = el.value; refreshKeep(el); }));
-  const dfx = $('[data-diff]'); if (dfx) dfx.addEventListener('input', () => { R.diff = dfx.value; const pos = dfx.selectionStart; render(); const n = $('[data-diff]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { } } });
+  const dfx = $('[data-diff]'); if (dfx) dfx.addEventListener('input', () => { R.diff = dfx.value; const pos = dfx.selectionStart; render(); const n = $('[data-diff]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { logErr(e, 'part5:200'); } } });
   $('#rSave').onclick = () => {
     const res = revCompute(r.cid, R); if (res.err) { toast(res.err); return; }
     const b = book(r.cid); const old = R.editId ? b.entries.find((x) => x.id === R.editId) : null;
@@ -1180,7 +1176,7 @@ AFTER.entries = (r) => {
   $('#enCsv').onclick = () => { const b = book(r.cid); const rows = [['رقم', 'التاريخ', 'النوع', 'الحساب', 'صنف', 'الفرع', 'مدين', 'دائن', 'البيان']]; b.entries.slice().sort((x, y) => x.date.localeCompare(y.date)).forEach((e) => e.lines.forEach((l) => rows.push([e.no, e.date, KIND[e.kind][0], (acc(b, l.a) || {}).name, l.tag || '', branchName(b, l.b), l.dr, l.cr, e.memo || '']))); downloadCSV(company(r.cid).name + ' - الحركات.csv', rows); };
   bindEntryTable(r.cid);
 };
-function refreshKeepId(id) { const el = $('#' + id); const pos = el ? el.selectionStart : 0; render(); const n = $('#' + id); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { } } }
+function refreshKeepId(id) { const el = $('#' + id); const pos = el ? el.selectionStart : 0; render(); const n = $('#' + id); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { logErr(e, 'part5:327'); } } }
 
 // ---------- wallets
 function vWallets(r) {
@@ -1225,9 +1221,6 @@ function entryTableLight(b, lines) {
     out += '<tr><td style="white-space:normal">' + (l.cr ? '<span class="sub">إلى </span>' : 'من ') + esc(acc(b, l.a).name) + '</td><td class="sub" style="white-space:normal">' + esc(l.n || '') + '</td><td class="l num">' + (l.dr ? f2(l.dr) : '') + '</td><td class="l num">' + (l.cr ? f2(l.cr) : '') + '</td></tr>';
   });
   return out + '</tbody></table></div>';
-}
-function jrPreviewLight(b, lines) {
-  return '<details style="margin-top:6px"><summary class="sub" style="cursor:pointer">عرض القيد</summary><div class="tw"><table><thead><tr><th>الحساب</th><th class="l">مدين</th><th class="l">دائن</th></tr></thead><tbody>' + lines.map((l) => '<tr><td>' + (l.cr ? 'إلى ' : 'من ') + esc(acc(b, l.a).name) + '</td><td class="l num">' + (l.dr ? f2(l.dr) : '') + '</td><td class="l num">' + (l.cr ? f2(l.cr) : '') + '</td></tr>').join('') + '</tbody></table></div></details>';
 }
 // ---------- pivot report
 function vReports(r) {
@@ -1643,7 +1636,7 @@ AFTER.data = async () => {
   const fh = await Store.get('fh');
   if (fh) { Store.fh = fh; try { Store.fileOk = (await fh.queryPermission({ mode: 'readwrite' })) === 'granted'; } catch (e) { Store.fileOk = false; } }
   UI._n = isNarrow();
-  if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist(); } catch (e) { } }
+  if (navigator.storage && navigator.storage.persist) { try { navigator.storage.persist(); } catch (e) { logErr(e, 'part7:206'); } }
   render();
   if (typeof Cloud !== 'undefined' && Cloud.on) Cloud.start();
 })();
@@ -1806,7 +1799,7 @@ async function readXlsxRows(file) { // first sheet -> array of arrays (strings/n
   const P = (x) => new DOMParser().parseFromString(x, 'application/xml');
   const ss = z['xl/sharedStrings.xml'] ? Array.from(P(z['xl/sharedStrings.xml']).getElementsByTagName('si')).map((si) => Array.from(si.getElementsByTagName('t')).map((t) => t.textContent).join('')) : [];
   let sheetPath = 'xl/worksheets/sheet1.xml';
-  try { const wb = P(z['xl/workbook.xml']); const rid = wb.getElementsByTagName('sheet')[0].getAttribute('r:id'); const rels = P(z['xl/_rels/workbook.xml.rels']); const rel = Array.from(rels.getElementsByTagName('Relationship')).find((x) => x.getAttribute('Id') === rid); if (rel) { const t = rel.getAttribute('Target').replace(/^\/?xl\//, '').replace(/^\//, ''); sheetPath = 'xl/' + t; } } catch (e) { }
+  try { const wb = P(z['xl/workbook.xml']); const rid = wb.getElementsByTagName('sheet')[0].getAttribute('r:id'); const rels = P(z['xl/_rels/workbook.xml.rels']); const rel = Array.from(rels.getElementsByTagName('Relationship')).find((x) => x.getAttribute('Id') === rid); if (rel) { const t = rel.getAttribute('Target').replace(/^\/?xl\//, '').replace(/^\//, ''); sheetPath = 'xl/' + t; } } catch (e) { logErr(e, 'part9:57'); }
   if (!z[sheetPath]) throw new Error('مقدرتش أقرأ الشيت الأول في الملف');
   const doc = P(z[sheetPath]); const rows = [];
   Array.from(doc.getElementsByTagName('row')).forEach((row) => {
@@ -1932,7 +1925,7 @@ function bindPeriod() {
 // ---------- system accounts added after v2.2 (safe to run repeatedly)
 function ensureSys2(b) {
   // an account whose lines carry a grocery item must offer the item list when edited
-  try { const T = new Set(); (b.entries || []).forEach((e) => e.lines.forEach((l) => { if (l.tag) T.add(l.a); })); b.accounts.forEach((a) => { if (T.has(a.id) && !a.tags) a.tags = true; }); } catch (e) { }
+  try { const T = new Set(); (b.entries || []).forEach((e) => e.lines.forEach((l) => { if (l.tag) T.add(l.a); })); b.accounts.forEach((a) => { if (T.has(a.id) && !a.tags) a.tags = true; }); } catch (e) { logErr(e, 'part10:36'); }
   const G = (k) => b.accounts.find((a) => a.group && a.key === k);
   const g51 = b.accounts.find((a) => a.group && a.level === 2 && a.code === '51'); if (g51 && g51.name === 'تكلفة المبيعات') g51.name = 'تكلفة المبيعات (مشتريات خامات)';
   const gc = G('cogs'); if (gc && gc.name === 'تكلفة المبيعات') gc.name = 'مشتريات خامات';
@@ -2429,7 +2422,7 @@ const Cloud = {
     this.unsubCo = this.FB.listenCompanies(u.email, this.role === 'editor', (ch, fromCache) => this.onCompanies(ch, fromCache), (e) => this.fail(e));
   },
   fail(e) { ERRORS.push({ t: new Date().toISOString(), m: 'cloud: ' + (e && (e.code || e.message)) }); this.err = (e && e.code === 'permission-denied') ? 'لا توجد صلاحية' : 'تعذّر الاتصال بالسحابة'; if (!this.ready) { this.ready = true; this.state = 'ready'; } renderStatus(); },
-  stopListeners() { if (this.unsubCo) { try { this.unsubCo(); } catch (e) { } this.unsubCo = null; } Object.values(this.unsub).forEach((f) => { try { f(); } catch (e) { } }); this.unsub = {}; },
+  stopListeners() { if (this.unsubCo) { try { this.unsubCo(); } catch (e) { logErr(e, 'part12:102'); } this.unsubCo = null; } Object.values(this.unsub).forEach((f) => { try { f(); } catch (e) { logErr(e, 'part12:102'); } }); this.unsub = {}; },
   onCompanies(changes, fromCache) {
     changes.forEach((ch) => {
       const cid = ch.id;
@@ -2449,7 +2442,7 @@ const Cloud = {
     this.afterRemote();
   },
   dropCompany(cid) {
-    if (this.unsub[cid]) { try { this.unsub[cid](); } catch (e) { } delete this.unsub[cid]; }
+    if (this.unsub[cid]) { try { this.unsub[cid](); } catch (e) { logErr(e, 'part12:122'); } delete this.unsub[cid]; }
     DB.companies = DB.companies.filter((x) => x.id !== cid); delete DB.books[cid]; delete this.hash[cid]; delete this.remote[cid]; delete this.pendingCo[cid];
   },
   onDocs(cid, changes, fromCache) {
@@ -2464,7 +2457,7 @@ const Cloud = {
       Object.keys(R).filter((k) => k[0] === 'm').forEach((k) => { bk.entries = bk.entries.concat(JSON.parse(R[k])); H[k] = hashStr(R[k]); });
       bk.entries.sort((x, y) => (x.no || 0) - (y.no || 0));
       DB.books[cid] = bk; H.core = hashStr(R.core); DB.companies.push(P.c); H._co = P.h; delete this.pendingCo[cid];
-      try { migrateTree(bk); ensureSys2(bk); } catch (e) { }
+      try { migrateTree(bk); ensureSys2(bk); } catch (e) { logErr(e, 'part12:137'); }
     } else if (DB.books[cid]) {
       const local = cloudParts(company(cid) || { id: cid });
       const months = new Set();
@@ -2487,7 +2480,7 @@ const Cloud = {
     this.firstDocs[cid] = true;
     this.afterRemote();
   },
-  conflict(cid, k) { this.conflicts++; ERRORS.push({ t: new Date().toISOString(), m: 'sync conflict ' + cid + ' ' + k + ' (remote kept)' }); try { Store.set('conflict-' + Date.now(), JSON.stringify(DB)); } catch (e) { } },
+  conflict(cid, k) { this.conflicts++; ERRORS.push({ t: new Date().toISOString(), m: 'sync conflict ' + cid + ' ' + k + ' (remote kept)' }); try { Store.set('conflict-' + Date.now(), JSON.stringify(DB)); } catch (e) { logErr(e, 'part12:160'); } },
   afterRemote() {
     if (!this.ready && this.coLoaded && [...(this.knownRemote || [])].every((cid) => this.firstDocs[cid])) {
       this.ready = true; this.state = 'ready';
@@ -2546,7 +2539,7 @@ const Cloud = {
   },
   async signIn() { this.err = ''; try { await this.FB.signIn(); } catch (e) { this.err = e && e.code === 'auth/popup-closed-by-user' ? '' : 'تعذّر تسجيل الدخول' + (e && e.code ? ' (' + e.code + ')' : ''); render(); } },
   async signOut() {
-    const go2 = async () => { this.stopListeners(); await this.wipeLocal(); try { await this.FB.signOut(); } catch (e) { } location.hash = '#/'; };
+    const go2 = async () => { this.stopListeners(); await this.wipeLocal(); try { await this.FB.signOut(); } catch (e) { logErr(e, 'part12:219'); } location.hash = '#/'; };
     if (this.inflight > 0) confirmBox('توجد تعديلات لم تُرفع للسحابة بعد (لا يوجد إنترنت). إذا خرجت الآن ستضيع من هذا الجهاز. هل تريد الخروج؟', 'خروج', go2, true);
     else confirmBox('تسجيل الخروج من هذا الجهاز؟ ستُمسح النسخة المحفوظة على الجهاز، وتبقى بياناتك كاملة في السحابة.', 'خروج', go2);
   },
@@ -2686,7 +2679,7 @@ function tableSearch() {
 function decSwitch() {
   const w = $('#root .homewrap') || $('#root main'); if (!w || $('#decCard')) return;
   w.insertAdjacentHTML('beforeend', '<div class="card row" id="decCard" style="justify-content:space-between;gap:10px"><div><b>إظهار الهللات</b><div class="sub">عرض كل الأرقام بكسرين عشريين في كل الشاشات (الحسابات نفسها دايمًا بالهللة)</div></div><button class="chip' + (SHOWDEC() ? ' on' : '') + '" id="decT">' + (SHOWDEC() ? 'مفعّل' : 'مقفول') + '</button></div>');
-  $('#decT').onclick = () => { try { localStorage.setItem('hesabat-dec', SHOWDEC() ? '0' : '1'); } catch (e) { } render(); };
+  $('#decT').onclick = () => { try { localStorage.setItem('hesabat-dec', SHOWDEC() ? '0' : '1'); } catch (e) { logErr(e, 'part13:28'); } render(); };
 }
 const _render13 = render;
 render = function () { _render13(); try { tableSearch(); if (route().page === 'data') decSwitch(); } catch (e) { ERRORS.push({ t: new Date().toISOString(), m: 'ui: ' + e.message }); } };
@@ -2892,7 +2885,7 @@ function logAct(act, detail, cid) {
     const now = new Date();
     ACTQ.push({ email: Cloud.user.email, name: Cloud.user.name || '', role: Cloud.role || '', act, detail: String(detail || '').slice(0, 280), cid: cid || '', co: cid ? ((company(cid) || {}).name || '') : '', at: now.toISOString(), dev: actDevice() });
     clearTimeout(logAct.t); logAct.t = setTimeout(actFlush, 1200);
-  } catch (e) { }
+  } catch (e) { logErr(e, 'part16:21'); }
 }
 let _actBusy = false;
 async function actFlush() {
@@ -2911,10 +2904,10 @@ window.addEventListener('pagehide', () => { if (ACTQ.length) actFlush(); });
 const _onUser16 = Cloud.onUser.bind(Cloud);
 Cloud.onUser = async function (u) {
   await _onUser16(u);
-  try { if (u && !sessionStorage.getItem('act-in-' + u.email)) { sessionStorage.setItem('act-in-' + u.email, '1'); logAct('login', 'تسجيل الدخول'); actFlush(); } } catch (e) { }
+  try { if (u && !sessionStorage.getItem('act-in-' + u.email)) { sessionStorage.setItem('act-in-' + u.email, '1'); logAct('login', 'تسجيل الدخول'); actFlush(); } } catch (e) { logErr(e, 'part16:40'); }
 };
 const _signOut16 = Cloud.signOut.bind(Cloud);
-Cloud.signOut = async function () { logAct('logout', 'تسجيل الخروج'); try { await actFlush(); } catch (e) { } try { sessionStorage.clear(); } catch (e) { } return _signOut16(); };
+Cloud.signOut = async function () { logAct('logout', 'تسجيل الخروج'); try { await actFlush(); } catch (e) { logErr(e, 'part16:43'); } try { sessionStorage.clear(); } catch (e) { logErr(e, 'part16:43'); } return _signOut16(); };
 // screens opened (only when the page changes)
 let _actLast = '';
 window.addEventListener('hashchange', () => setTimeout(() => {
@@ -3022,7 +3015,7 @@ function tagSet(target, v) {
   else if (p[0] === 'B' && BULK && BULK.rows[+p[1]]) BULK.rows[+p[1]].tag = v;
   else if (p[0] === 'D') { const b = book(route().cid); const d = (b.jdrafts || []).find((x) => x.id === p[1]); if (d && d.lines[+p[2]]) { d.lines[+p[2]].tag = v; save(); } }
 }
-function tagAdd(b, v) { v = String(v).trim().replace(/\s+/g, ' '); if (!v || b.tags.includes(v)) return v; b.tags.push(v); b.tags.sort((x, y) => x.localeCompare(y, 'ar')); save(); try { logAct('other', 'صنف جديد: ' + v, route().cid); } catch (e) { } return v; }
+function tagAdd(b, v) { v = String(v).trim().replace(/\s+/g, ' '); if (!v || b.tags.includes(v)) return v; b.tags.push(v); b.tags.sort((x, y) => x.localeCompare(y, 'ar')); save(); try { logAct('other', 'صنف جديد: ' + v, route().cid); } catch (e) { logErr(e, 'part17:25'); } return v; }
 function tagResolve(cid, raw, target) {
   const b = book(cid); const v = String(raw || '').trim().replace(/\s+/g, ' ');
   if (!v) { tagSet(target, ''); render(); return; }
@@ -3061,7 +3054,7 @@ function tagMergeDialog(cid) {
       b.entries.forEach((e) => e.lines.forEach((l) => { if (l.tag === a) { l.tag = c; n++; } }));
       (b.jdrafts || []).forEach((d) => d.lines.forEach((l) => { if (l.tag === a) l.tag = c; }));
       [EXP, JR].forEach((X) => { if (X && X.tag === a) X.tag = c; if (X && X.lines) X.lines.forEach((l) => { if (l.tag === a) l.tag = c; }); });
-      b.tags = b.tags.filter((t) => t !== a); save(); closeModal(); try { logAct('edit', 'دمج صنف «' + a + '» في «' + c + '» (' + n + ' حركة)', cid); } catch (e) { } toast('تم الدمج: ' + n + ' حركة بقت «' + c + '» ✓'); render();
+      b.tags = b.tags.filter((t) => t !== a); save(); closeModal(); try { logAct('edit', 'دمج صنف «' + a + '» في «' + c + '» (' + n + ' حركة)', cid); } catch (e) { logErr(e, 'part17:64'); } toast('تم الدمج: ' + n + ' حركة بقت «' + c + '» ✓'); render();
     };
   });
 }
@@ -3108,7 +3101,7 @@ showImport = function () {
     b.jdrafts.push({ id: uid(), src: I.name, date: g.date === 'بدون تاريخ' ? '' : g.date, memo: (g.lines.find((l) => l.note) || {}).note || 'من ملف Excel',
       lines: g.lines.map((l) => { if (!l.b && l.brN) { const x = allBranches(b).find((y) => tagNorm(y.name) === tagNorm(l.brN)); if (x) l.b = x.id; } if (!l.a && l.accN) { const xs = leafAccs(b).filter((y) => tagNorm(y.name) === tagNorm(l.accN)); if (xs.length === 1) l.a = xs[0].id; } return l; }).map((l) => ({ a: l.a || '', aN: l.a ? '' : l.accN, b: l.b || '', bN: l.b || !l.brN ? '' : l.brN, tag: l.tag || '', dr: l.dr ? String(l.dr) : '', cr: l.cr ? String(l.cr) : '', n: l.note || '', row: l.row })) });
   });
-  save(); try { logAct('imp', 'رفع ملف قيود «' + I.name + '» → ' + I.groups.length + ' مسودة', I.cid); } catch (e) { }
+  save(); try { logAct('imp', 'رفع ملف قيود «' + I.name + '» → ' + I.groups.length + ' مسودة', I.cid); } catch (e) { logErr(e, 'part17:111'); }
   toast('نزل ' + I.groups.length + ' قيد في المسودات — راجعها وعدّل اللي محتاج قبل الترحيل');
   JIMP = null; go('#/c/' + I.cid + '/drafts');
 };
@@ -3265,7 +3258,7 @@ AFTER.statement = AFTER.wallet = (r) => {
 
 // render hook: datalist for item fields
 const _render17 = render;
-render = function () { const o = _render17.apply(this, arguments); try { ensureTagDL(); } catch (e) { } return o; };
+render = function () { const o = _render17.apply(this, arguments); try { ensureTagDL(); } catch (e) { logErr(e, 'part17:268'); } return o; };
 
 // ---------- v3.9: show what was just saved
 // Every user save (one click → one or more addEntry calls) is collected; then:
@@ -3348,7 +3341,7 @@ function svRecentCard() {
   $$('[data-svr]').forEach((x) => x.onclick = () => showEntry(r.cid, x.dataset.svr));
 }
 const _render18 = render;
-render = function () { const o = _render18.apply(this, arguments); try { const r = route(); if (SV_FORMS.includes(r.page) && !(r.page === 'expense' && EXP && EXP.editId)) svRecentCard(); } catch (e) { } return o; };
+render = function () { const o = _render18.apply(this, arguments); try { const r = route(); if (SV_FORMS.includes(r.page) && !(r.page === 'expense' && EXP && EXP.editId)) svRecentCard(); } catch (e) { logErr(e, 'part18:83'); } return o; };
 
 // ======================================================================
 // v4.0 — items report · pivot report builder · drafts in nav · follow-up (prepaid/accrued) screen
@@ -3568,7 +3561,7 @@ AFTER.reports = (r) => {
 function migrateSavedReps(b) {
   try { const old = (b.settings || {}).savedReps; if (!old || !old.length || (b.settings.pivots && b.settings.pivotsMig)) return;
     b.settings.pivots = b.settings.pivots || []; old.forEach((x) => { const c = x.cfg || {}; if (b.settings.pivots.find((y) => y.name === x.name)) return; b.settings.pivots.push({ id: x.id || uid(), name: x.name, per: x.per, P: { meas: c.meas || 'exp', r: [c.rows === 'none' ? 'acc' : (c.rows || 'acc')], c: c.cols || 'none', f: {}, pct: '', sort: 'tot', hide0: true, heat: false, title: x.name, open: {} } }); });
-    b.settings.pivotsMig = 1; } catch (e) { }
+    b.settings.pivotsMig = 1; } catch (e) { logErr(e, 'part19:220'); }
 }
 const _ensure19 = ensureSys2;
 ensureSys2 = function (b) { const o = _ensure19.apply(this, arguments); migrateSavedReps(b); return o; };
@@ -3636,7 +3629,7 @@ vDash = function (r) {
   } catch (e) { return h; }
 };
 const _render19 = render;
-render = function () { const o = _render19.apply(this, arguments); try { navDraftsFix(); } catch (e) { } return o; };
+render = function () { const o = _render19.apply(this, arguments); try { navDraftsFix(); } catch (e) { logErr(e, 'part19:288'); } return o; };
 
 // ======================================================================
 // v4.1 — print/PDF dialog for reports · sticky first column · sidebar keeps its scroll ·
@@ -3698,7 +3691,7 @@ render = function () {
   const s0 = $('#side'); if (s0) _sideTop = s0.scrollTop;
   const o = _render20.apply(this, arguments);
   const s1 = $('#side'); if (s1 && _sideTop) s1.scrollTop = _sideTop;
-  try { enhanceAccFields(); } catch (e) { }
+  try { enhanceAccFields(); } catch (e) { logErr(e, 'part20:62'); }
   return o;
 };
 
@@ -3832,7 +3825,7 @@ function enhanceAccFields() {
 }
 window.addEventListener('scroll', () => { const l = $('.acx-list'); if (l && document.activeElement && document.activeElement.classList.contains('acx-in')) { const rc = document.activeElement.getBoundingClientRect(); l.style.top = (rc.bottom + 4) + 'px'; } }, true);
 // ================= v4.2 — "أبو جداول" look + new tools (editor first; viewers only when shared from settings)
-const LSx = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } } };
+const LSx = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { logErr(e, 'part21:2'); } } };
 const isViewer = () => typeof Cloud !== 'undefined' && !!Cloud.ro;
 function betaShared(cid) { const b = cid && book(cid); return !!(b && b.settings && b.settings.betaAll); }
 function betaOn(cid) {
@@ -4099,7 +4092,7 @@ function vDashB(r) {
   let note = '';
   try { const F = fuData(b); const ndr = (b.jdrafts || []).length; const old = F.acc.filter((x) => x.age > 30).length; const msgs = []; if (F.unsched.length) msgs.push('<b>' + F.unsched.length + '</b> مدفوع مقدمًا محتاج تسوية'); if (old) msgs.push('<b>' + old + '</b> مستحقات فاتت 30 يوم'); if (F.prevPayrollOpen) msgs.push('مرتبات ' + ymLabel(F.prevPayrollOpen) + ' لسه ما اترحّلتش');
     if (msgs.length && !isViewer()) note += '<a class="note w" href="#/c/' + r.cid + '/follow" style="display:block;text-decoration:none">' + msgs.join(' · ') + ' — اضغط للمتابعة</a>';
-    if (ndr && !isViewer()) note += '<a class="note" href="#/c/' + r.cid + '/drafts" style="display:block;text-decoration:none">عندك <b>' + ndr + '</b> قيد في المسودات لسه ما اترحّلتش</a>'; } catch (e) { }
+    if (ndr && !isViewer()) note += '<a class="note" href="#/c/' + r.cid + '/drafts" style="display:block;text-decoration:none">عندك <b>' + ndr + '</b> قيد في المسودات لسه ما اترحّلتش</a>'; } catch (e) { logErr(e, 'part21:269'); }
   const head = '<div class="bd-head"><div><div class="sub">' + esc(c.name) + (PR.to >= tday && PR.from <= tday ? ' · لحد ' + dayLabel(tday) : '') + '</div><h1>' + esc(perLabel()) + '</h1></div>' + tabs + '</div>';
   return layout(r, 'لوحة التحكم', head + periodBar() + note +
     (!b.entries.length ? '<div class="note">الشركة لسه مفيهاش بيانات. ابدأ من <a href="#/c/' + c.id + '/settings">الإعدادات</a>، وبعدين سجّل <a href="#/c/' + c.id + '/journal/open">الأرصدة الافتتاحية</a> وأول <a href="#/c/' + c.id + '/expense">مصروف</a>.</div>' : '') +
@@ -4181,7 +4174,7 @@ const TRASH_DAYS = 30;
 function trashPurge(b) { if (!b.trash || !b.trash.length) return; const lim = new Date(Date.now() - TRASH_DAYS * 864e5).toISOString(); const n = b.trash.length; b.trash = b.trash.filter((x) => x.at >= lim); if (b.trash.length !== n) save(); }
 const _dwl21 = deleteWithLinks;
 deleteWithLinks = function (cid, id) {
-  try { if (betaOn(cid)) { const b = book(cid); const gone = b.entries.filter((e) => e.id === id || e.link === id); if (gone.length) { b.trash = b.trash || []; b.trash.push({ at: new Date().toISOString(), id, es: JSON.parse(JSON.stringify(gone)) }); trashPurge(b); } } } catch (e) { }
+  try { if (betaOn(cid)) { const b = book(cid); const gone = b.entries.filter((e) => e.id === id || e.link === id); if (gone.length) { b.trash = b.trash || []; b.trash.push({ at: new Date().toISOString(), id, es: JSON.parse(JSON.stringify(gone)) }); trashPurge(b); } } } catch (e) { logErr(e, 'part21:351'); }
   return _dwl21.apply(this, arguments);
 };
 const _confirm21 = confirmBox;
@@ -4203,7 +4196,7 @@ function showTrash(cid) {
       closeModal();
       guarded(cid, it.es.map((e) => e.date), 'إضافة', 'استرجاع قيد رقم ' + main.no + ' من المحذوفات', () => {
         b.entries.push(...JSON.parse(JSON.stringify(it.es))); b.trash = b.trash.filter((y) => y !== it); save();
-        try { logAct('add', 'استرجاع من المحذوفات: قيد رقم ' + main.no, cid); } catch (e) { }
+        try { logAct('add', 'استرجاع من المحذوفات: قيد رقم ' + main.no, cid); } catch (e) { logErr(e, 'part21:373'); }
         toast('رجع القيد رقم ' + main.no + ' ✓'); render(); return entryAmount(main);
       });
     });
@@ -4319,7 +4312,7 @@ function closeSteps(cid, M) {
   }
   const usesPay = (b.employees || []).length && Object.values(b.payrolls || {}).some((x) => x.posted && b.entries.find((e) => e.id === x.posted));
   if (usesPay) { const P = (b.payrolls || {})[M]; const ok = !!(P && P.posted && b.entries.find((e) => e.id === P.posted)); S.push({ ok, t: ok ? 'مرتبات ' + MONTHS[+M.slice(5) - 1] + ' اترحّلت' : 'مرتبات ' + MONTHS[+M.slice(5) - 1] + ' لسه ما اترحّلتش', go: ok ? null : ['payroll', 'افتح الشيت', M] }); }
-  try { const F = fuData(b); S.push({ ok: !F.unsched.length, t: F.unsched.length ? F.unsched.length + ' مدفوع مقدمًا من غير أقساط' : 'المقدم كله متقسّط', go: F.unsched.length ? ['follow', 'سوّيه'] : null }); const old = F.acc.filter((x) => x.age > 30).length; S.push({ ok: !old, t: old ? old + ' مستحقات فاتت 30 يوم' : 'مفيش مستحقات قديمة', go: old ? ['follow', 'راجعها'] : null }); } catch (e) { }
+  try { const F = fuData(b); S.push({ ok: !F.unsched.length, t: F.unsched.length ? F.unsched.length + ' مدفوع مقدمًا من غير أقساط' : 'المقدم كله متقسّط', go: F.unsched.length ? ['follow', 'سوّيه'] : null }); const old = F.acc.filter((x) => x.age > 30).length; S.push({ ok: !old, t: old ? old + ' مستحقات فاتت 30 يوم' : 'مفيش مستحقات قديمة', go: old ? ['follow', 'راجعها'] : null }); } catch (e) { logErr(e, 'part21:489'); }
   const rc = ((b.recon || {})[M]) || {}; const ws = wallets(b); const done = ws.filter((a) => rc[a.id] !== undefined && rc[a.id] !== '').length; const bad = ws.filter((a) => rc[a.id] !== undefined && rc[a.id] !== '' && Math.abs(num(rc[a.id]) - walletSigned2(b, a, lastDay(M))) >= 0.005).length;
   S.push({ ok: done === ws.length && !bad, rec: 1, t: 'مطابقة الأرصدة', d: done + ' من ' + ws.length + (bad ? ' · ' + bad + ' فيهم فرق' : '') });
   return S;
@@ -4438,7 +4431,7 @@ let EMPROWS = null;
 const _impJx21 = importJournalXlsx;
 importJournalXlsx = async function (cid, file) {
   EMPROWS = null;
-  try { const rows = await readXlsxRows(file); const head = (rows[0] || []).map((x) => String(x || '').trim()); const ix = head.indexOf('الموظف'); if (ix >= 0) { EMPROWS = {}; rows.slice(1).forEach((r, k) => { const v = String(r[ix] || '').trim(); if (v) EMPROWS[k + 2] = v; }); } } catch (e) { }
+  try { const rows = await readXlsxRows(file); const head = (rows[0] || []).map((x) => String(x || '').trim()); const ix = head.indexOf('الموظف'); if (ix >= 0) { EMPROWS = {}; rows.slice(1).forEach((r, k) => { const v = String(r[ix] || '').trim(); if (v) EMPROWS[k + 2] = v; }); } } catch (e) { logErr(e, 'part21:608'); }
   return _impJx21(cid, file);
 };
 const _showImp21 = showImport;
@@ -4610,7 +4603,7 @@ function bkcApply() {
   const P = BKC.plan; if (!P) return; const cid = P.cid; const b = book(cid);
   const big = P.list.filter((x) => x.warn.length).length;
   const run = () => {
-    try { offerFile('نسخة-احتياطية-قبل-تعديل-قناة-' + today() + '.json', new Blob([JSON.stringify(DB, null, 1)], { type: 'application/json' })); } catch (e) { }
+    try { offerFile('نسخة-احتياطية-قبل-تعديل-قناة-' + today() + '.json', new Blob([JSON.stringify(DB, null, 1)], { type: 'application/json' })); } catch (e) { logErr(e, 'part23:84'); }
     const byE = {}; P.list.forEach((x) => { (byE[x.e.id] = byE[x.e.id] || []).push(x); });
     let n = 0, failed = [];
     Object.keys(byE).forEach((id) => {
@@ -4622,7 +4615,7 @@ function bkcApply() {
         addEntry(cid, ne); n++;
       } catch (err) { failed.push('قيد ' + old.no + ': ' + err.message); }
     });
-    try { logAct('bulkrev', 'تعديل إيراد قناة بالجملة: ' + n + ' قيد', cid); } catch (e) { }
+    try { logAct('bulkrev', 'تعديل إيراد قناة بالجملة: ' + n + ' قيد', cid); } catch (e) { logErr(e, 'part23:96'); }
     closeModal(); BKC.plan = null; render();
     toast(failed.length ? 'اتعدّل ' + n + ' وفشل ' + failed.length + ': ' + failed[0] : 'اتعدّل ' + n + ' قيد ✓');
   };
@@ -4631,7 +4624,7 @@ function bkcApply() {
 const _vRev23 = vRevenue;
 vRevenue = function (r) {
   let h = _vRev23.apply(this, arguments);
-  try { if (!isViewer() && !(REV && REV.editId)) h = h.replace('</h1></div>', '</h1></div><button class="btn sm noprint" id="bkcOpen">' + ic('up', 14) + 'تعديل قناة بالجملة (إكسيل)</button>'); } catch (e) { }
+  try { if (!isViewer() && !(REV && REV.editId)) h = h.replace('</h1></div>', '</h1></div><button class="btn sm noprint" id="bkcOpen">' + ic('up', 14) + 'تعديل قناة بالجملة (إكسيل)</button>'); } catch (e) { logErr(e, 'part23:105'); }
   return h;
 };
 const _aRev23 = AFTER.revenue;
