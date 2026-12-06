@@ -1,7 +1,7 @@
 // put an HTML payload into every text the user (or an Excel file) can supply, then open every screen
 const { chromium } = require('playwright');
 const file = 'file://' + require('path').resolve(process.argv[2]);
-const PAGES = ['dash','expense','revenue','transfer','collect','journal','payroll','entries','statement','wallets','ready','reports','trend','pl','tb','close','settings','drafts','follow','trash'];
+const PAGES = ['review','dash','expense','revenue','transfer','collect','journal','payroll','entries','statement','wallets','ready','reports','trend','pl','tb','close','settings','drafts','follow','trash'];
 (async () => {
   const br = await chromium.launch(); const hits = [];
   for (const beta of ['1', '0']) {
