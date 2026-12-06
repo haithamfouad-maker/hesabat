@@ -82,6 +82,8 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- render
+// screens added by later parts: EXTRA_VIEWS.page = view function (and AFTER.page for its binder)
+const EXTRA_VIEWS = {};
 function render() {
   const r = route();
   let html = '';
@@ -90,7 +92,7 @@ function render() {
     else if (r.page === 'new') html = vNew();
     else if (r.page === 'data') html = vData();
     else {
-      const V = { dash: vDash, expense: vExpense, revenue: vRevenue, transfer: vTransfer, collect: vTransfer, close: vClose, payroll: vPayroll, journal: vJournal, entries: vEntries, wallets: vWallets, wallet: vWallet, statement: vStatement, drafts: vDrafts, follow: vFollow, reports: vReports, ready: vReady, trend: vTrend, pl: vPL, tb: vTB, settings: vSettings }[r.page] || vDash;
+      const V = { dash: vDash, expense: vExpense, revenue: vRevenue, transfer: vTransfer, collect: vTransfer, close: vClose, payroll: vPayroll, journal: vJournal, entries: vEntries, wallets: vWallets, wallet: vWallet, statement: vStatement, drafts: vDrafts, follow: vFollow, reports: vReports, ready: vReady, trend: vTrend, pl: vPL, tb: vTB, settings: vSettings }[r.page] || EXTRA_VIEWS[r.page] || vDash;
       html = V(r);
     }
   } catch (err) { ERRORS.push({ t: new Date().toISOString(), m: err.message, s: err.stack }); html = '<div class="homewrap"><div class="note r">حدثت مشكلة في عرض هذه الصفحة. افتح <a href="#/data">صفحة البيانات</a> واضغط "نسخ تقرير المشكلة" وأرسله إليّ.</div></div>'; }
