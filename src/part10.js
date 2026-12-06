@@ -92,6 +92,90 @@ function payrollRows(b, m) {
     return { e, o, daily, days, due, ot, otAmt, bonus, allow, ded, gross, outAdv, adv: r2(adv), net: r2(gross - adv) };
   });
 }
+// ---------- salary payment: by branch, each person with his own date and source (default: the bank)
+const payBank = (ws) => (ws.find((a) => /بنك/.test(a.name)) || ws[0] || {}).id;
+function payState(b) {
+  UI.payD = UI.payD || today(); UI.paySel = UI.paySel || {};
+  const ws = wallets(b).filter((a) => a.type === 'asset'); UI.payS = ws.some((a) => a.id === UI.payS) ? UI.payS : payBank(ws);
+  const due = b.employees.map((e) => ({ e, v: empPayable(b, e.id) })).filter((x) => x.v > 0.004);
+  due.forEach((x) => { const S = UI.paySel[x.e.id] = UI.paySel[x.e.id] || { on: false, amt: '', src: UI.payS, date: UI.payD }; if (!ws.some((a) => a.id === S.src)) S.src = UI.payS; });
+  return { ws, due };
+}
+function payGroups(b) { // [{ id, name, rows }] in the order of the branches
+  const { due } = payState(b); const g = {};
+  due.forEach((x) => { (g[x.e.branch || ''] = g[x.e.branch || ''] || []).push(x); });
+  const order = b.branches.map((x) => x.id).filter((id) => g[id]).concat(Object.keys(g).filter((id) => id && !b.branches.some((x) => x.id === id))).concat(g[''] ? [''] : []);
+  return order.map((id) => ({ id, name: id ? branchName(b, id) : 'بدون فرع', rows: g[id] }));
+}
+function paySummary(b) {
+  const { due } = payState(b); let n = 0, t = 0;
+  due.forEach((x) => { const S = UI.paySel[x.e.id]; if (!S.on) return; const a = S.amt === '' ? x.v : r2(num(S.amt)); if (a > 0) { n++; t += a; } });
+  return n ? 'المحدد: ' + n + ' موظف · إجمالي ' + f2(t) : 'لسه ما اخترتش حد';
+}
+function payView(b) {
+  const { ws, due } = payState(b);
+  if (!due.length) return '<div class="card grid" style="gap:12px"><h2>صرف الرواتب</h2><div class="empty">لا توجد رواتب مستحقة غير مصروفة.</div></div>';
+  const opt = (sel) => ws.map((a) => '<option value="' + a.id + '"' + (a.id === sel ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('');
+  const all = due.every((x) => UI.paySel[x.e.id].on);
+  const top = '<div class="card grid" style="gap:12px"><div class="row" style="gap:10px;flex-wrap:wrap"><h2 class="sp">صرف الرواتب</h2>' +
+    '<button class="btn" id="payAll">' + (all ? 'إلغاء تحديد الكل' : 'تحديد كل الموظفين') + '</button></div>' +
+    '<div class="row" style="gap:12px;flex-wrap:wrap;align-items:flex-end"><label class="f">تاريخ الكل<input type="date" class="in" id="payDAll" value="' + esc(UI.payD) + '" style="width:auto"></label>' +
+    '<label class="f">مصدر الصرف للكل<select class="in" id="paySAll" style="height:44px">' + opt(UI.payS) + '</select></label>' +
+    '<span class="sub" style="line-height:1.8">أي واحد تغيّره من الاتنين ده بيتحط على كل الموظفين. وبعدها تقدر تغيّر لفرع أو لموظف لوحده.</span></div></div>';
+  const head = '<thead><tr><th></th><th>الموظف</th><th class="l">المستحق له</th><th class="l">المبلغ المصروف</th><th>تاريخ الصرف</th><th>مصدر الصرف</th></tr></thead>';
+  const body = payGroups(b).map((g) => {
+    const on = g.rows.every((x) => UI.paySel[x.e.id].on); const tot = r2(g.rows.reduce((t, x) => t + x.v, 0)); const f = UI.paySel[g.rows[0].e.id];
+    const same = (k) => g.rows.every((x) => UI.paySel[x.e.id][k] === f[k]);
+    const hdr = '<tr class="payg"><td><button class="toggle' + (on ? ' on' : '') + '" data-pbon="' + esc(g.id) + '" aria-label="تحديد الفرع"><i></i></button></td>' +
+      '<td style="font-weight:700">' + esc(g.name) + ' <span class="sub">(' + g.rows.length + ')</span></td><td class="l num" style="font-weight:700">' + f2(tot) + '</td><td></td>' +
+      '<td><input type="date" class="in" data-pbd="' + esc(g.id) + '" value="' + (same('date') ? esc(f.date) : '') + '" style="height:38px" title="تاريخ الفرع كله"></td>' +
+      '<td><select class="in" data-pbs="' + esc(g.id) + '" style="height:38px" title="مصدر الفرع كله">' + (same('src') ? '' : '<option value="">— مختلط —</option>') + opt(same('src') ? f.src : '') + '</select></td></tr>';
+    return hdr + g.rows.map((x) => {
+      const S = UI.paySel[x.e.id];
+      return '<tr><td><button class="toggle' + (S.on ? ' on' : '') + '" data-pon="' + x.e.id + '" aria-label="اختيار"><i></i></button></td><td style="font-weight:600">' + esc(x.e.name) + '</td><td class="l num">' + f2(x.v) + '</td>' +
+        '<td class="l"><input class="in num" data-pamt="' + x.e.id + '" value="' + esc(S.amt) + '" placeholder="' + f2(x.v) + '" inputmode="decimal" style="width:120px;height:38px;text-align:right"></td>' +
+        '<td><input type="date" class="in" data-pdt="' + x.e.id + '" value="' + esc(S.date) + '" style="height:38px"></td>' +
+        '<td><select class="in" data-psrc="' + x.e.id + '" style="height:38px">' + opt(S.src) + '</select></td></tr>';
+    }).join('');
+  }).join('');
+  return top + '<div class="card grid" style="gap:12px"><div class="tw"><table>' + head + '<tbody>' + body + '</tbody></table></div>' +
+    '<div class="sub">المبلغ المصروف: سيبه فاضي لصرف كل المستحق، أو اكتب جزء منه (والباقي يفضل مستحق). بيتعمل قيد لكل تاريخ ومصدر: من ح/ مرتبات مستحقة إلى ح/ المصدر.</div>' +
+    '<div class="row" style="gap:12px;flex-wrap:wrap"><button class="btn p" id="payGo">صرف المحدد</button><b id="paySum">' + esc(paySummary(b)) + '</b></div></div>';
+}
+function payBind(r) {
+  const b = book(r.cid); const { due } = payState(b); const ids = due.map((x) => x.e.id);
+  const rowsOf = (bid) => due.filter((x) => (x.e.branch || '') === bid).map((x) => x.e.id);
+  const set = (list, k, v) => { list.forEach((id) => { UI.paySel[id][k] = v; }); render(); };
+  const dA = $('#payDAll'); if (dA) dA.onchange = () => { UI.payD = dA.value || today(); set(ids, 'date', UI.payD); };
+  const sA = $('#paySAll'); if (sA) sA.onchange = () => { UI.payS = sA.value; set(ids, 'src', sA.value); };
+  const pa = $('#payAll'); if (pa) pa.onclick = () => { const all = ids.every((id) => UI.paySel[id].on); set(ids, 'on', !all); };
+  $$('[data-pbon]').forEach((x) => x.onclick = () => { const l = rowsOf(x.dataset.pbon); set(l, 'on', !l.every((id) => UI.paySel[id].on)); });
+  $$('[data-pbd]').forEach((x) => x.onchange = () => { if (x.value) set(rowsOf(x.dataset.pbd), 'date', x.value); });
+  $$('[data-pbs]').forEach((x) => x.onchange = () => { if (x.value) set(rowsOf(x.dataset.pbs), 'src', x.value); });
+  $$('[data-pon]').forEach((x) => x.onclick = () => { UI.paySel[x.dataset.pon].on = !UI.paySel[x.dataset.pon].on; render(); });
+  $$('[data-pdt]').forEach((x) => x.onchange = () => { if (x.value) { UI.paySel[x.dataset.pdt].date = x.value; render(); } });
+  $$('[data-psrc]').forEach((x) => x.onchange = () => { UI.paySel[x.dataset.psrc].src = x.value; render(); });
+  $$('[data-pamt]').forEach((x) => x.addEventListener('input', () => { UI.paySel[x.dataset.pamt].amt = x.value; const el = $('#paySum'); if (el) el.textContent = paySummary(b); }));
+  const pg = $('#payGo'); if (pg) pg.onclick = () => {
+    const sp = sysAcc(b, 'salPay').id; const groups = {}; let err = '';
+    b.employees.forEach((e) => {
+      const S = UI.paySel[e.id]; if (!S || !S.on) return; const dueV = empPayable(b, e.id); if (dueV <= 0) return;
+      const amt = S.amt === '' ? dueV : r2(num(S.amt)); if (!(amt > 0)) return;
+      if (amt > dueV + 0.005) err = 'المبلغ المصروف لـ' + e.name + ' أكبر من المستحق له';
+      if (!S.date) err = 'اكتب تاريخ الصرف لـ' + e.name;
+      const k = S.date + '|' + S.src; (groups[k] = groups[k] || { d: S.date, s: S.src, list: [] }).list.push({ e, amt });
+    });
+    if (err) return toast(err); const gs = Object.values(groups); if (!gs.length) return toast('اختر موظفًا واحدًا على الأقل');
+    guarded(r.cid, [...new Set(gs.map((g) => g.d))], 'إضافة', 'صرف رواتب', () => {
+      let tot = 0;
+      try { gs.forEach((g) => { const t = r2(g.list.reduce((x, y) => x + y.amt, 0)); tot += t; addEntry(r.cid, { kind: 'salpay', date: g.d, memo: 'صرف رواتب من ' + acc(b, g.s).name, lines: g.list.map((x) => ({ a: sp, b: x.e.branch, dr: x.amt, cr: 0, emp: x.e.id, n: x.e.name })).concat([{ a: g.s, b: null, dr: 0, cr: t }]) }); }); }
+      catch (e) { toast(e.message); return false; }
+      const keep = {}; Object.keys(UI.paySel).forEach((id) => { if (!gs.some((g) => g.list.some((x) => x.e.id === id))) keep[id] = UI.paySel[id]; });
+      UI.paySel = keep; toast('تم صرف الرواتب ✓'); custodyWarn(r.cid); render(); return tot;
+    });
+  };
+}
+
 function vPayroll(r) {
   const c = company(r.cid), b = book(r.cid); ensureSys2(b);
   UI.payTab = UI.payTab || 'sheet'; UI.payM = UI.payM || ym(today());
@@ -119,14 +203,7 @@ function vPayroll(r) {
         '<div class="row"><button class="btn p" id="pPost"' + (rows.some((x) => x.net < 0) ? ' disabled' : '') + '>' + (posted ? 'إعادة الترحيل' : 'ترحيل المرتبات') + '</button>' + (rows.some((x) => x.net < 0) ? '<span class="tag r">يوجد صافي بالسالب — راجع خصم السلف</span>' : '') + '</div>'
         : '<div class="empty">لا يوجد موظفون نشطون في هذا الشهر. أضفهم من تبويب "الموظفون".</div>') + '</div>';
   } else {
-    UI.payD = UI.payD || today(); UI.paySel = UI.paySel || {};
-    const due = b.employees.map((e) => ({ e, v: empPayable(b, e.id) })).filter((x) => x.v > 0.004);
-    const ws = wallets(b).filter((a) => a.type === 'asset');
-    body = '<div class="card grid" style="gap:12px"><div class="row"><h2 class="sp">صرف الرواتب</h2><label class="f" style="flex-direction:row;align-items:center;gap:8px">تاريخ الصرف<input type="date" class="in" id="payD" value="' + UI.payD + '" style="width:auto"></label></div>' +
-      (due.length ? '<div class="tw"><table><thead><tr><th></th><th>الموظف</th><th>الفرع</th><th class="l">المستحق له</th><th class="l">المبلغ المصروف</th><th>مصدر الصرف</th></tr></thead><tbody>' +
-        due.map((x) => { const S = UI.paySel[x.e.id] = UI.paySel[x.e.id] || { on: true, amt: '', src: (ws[0] || {}).id }; return '<tr><td><button class="toggle' + (S.on ? ' on' : '') + '" data-pon="' + x.e.id + '" aria-label="اختيار"><i></i></button></td><td style="font-weight:600">' + esc(x.e.name) + '</td><td>' + esc(branchName(b, x.e.branch)) + '</td><td class="l num">' + f2(x.v) + '</td><td class="l"><input class="in num" data-pamt="' + x.e.id + '" value="' + esc(S.amt) + '" placeholder="' + f2(x.v) + '" inputmode="decimal" style="width:120px;height:38px;text-align:right"></td><td><select class="in" data-psrc="' + x.e.id + '" style="height:38px">' + ws.map((a) => '<option value="' + a.id + '"' + (a.id === S.src ? ' selected' : '') + '>' + esc(a.name) + '</option>').join('') + '</select></td></tr>'; }).join('') + '</tbody></table></div>' +
-        '<div class="sub">اترك "المبلغ المصروف" فارغًا لصرف كامل المستحق. يُنشأ قيد لكل مصدر: من ح/ مرتبات مستحقة إلى ح/ المصدر.</div><button class="btn p" id="payGo" style="align-self:flex-start">صرف المحدد</button>'
-        : '<div class="empty">لا توجد رواتب مستحقة غير مصروفة.</div>') + '</div>';
+    body = payView(b);
   }
   return layout(r, 'المرتبات', '<div class="head"><div><div class="sub">' + esc(c.name) + '</div><h1>الموظفون والمرتبات</h1></div></div><div class="seg">' + tabs.map(([k, l]) => '<button class="' + (UI.payTab === k ? 'on' : '') + '" data-ptab="' + k + '">' + l + '</button>').join('') + '</div>' + body);
 }
@@ -180,22 +257,7 @@ AFTER.payroll = (r) => {
       try { if (old) b.entries = b.entries.filter((e) => e.id !== old.id); const en = addEntry(r.cid, { kind: 'payroll', date: d, memo: 'مرتبات ' + ymLabel(m), lines, payM: m }); P.posted = en.id; save(); toast('تم ترحيل المرتبات ✓'); render(); return rows.reduce((t, x) => t + x.gross, 0); } catch (e) { toast(e.message); return false; }
     });
   };
-  const pd = $('#payD'); if (pd) pd.onchange = () => { UI.payD = pd.value || today(); };
-  $$('[data-pon]').forEach((x) => x.onclick = () => { UI.paySel[x.dataset.pon].on = !UI.paySel[x.dataset.pon].on; render(); });
-  $$('[data-pamt]').forEach((x) => x.addEventListener('input', () => { UI.paySel[x.dataset.pamt].amt = x.value; }));
-  $$('[data-psrc]').forEach((x) => x.onchange = () => { UI.paySel[x.dataset.psrc].src = x.value; });
-  const pg = $('#payGo'); if (pg) pg.onclick = () => {
-    const sp = sysAcc(b, 'salPay').id; const groups = {}; let err = '';
-    b.employees.forEach((e) => { const S = UI.paySel[e.id]; if (!S || !S.on) return; const due = empPayable(b, e.id); if (due <= 0) return; const amt = S.amt === '' ? due : r2(num(S.amt)); if (!(amt > 0)) return; if (amt > due + 0.005) err = 'المبلغ المصروف لـ' + e.name + ' أكبر من المستحق له'; (groups[S.src] = groups[S.src] || []).push({ e, amt }); });
-    if (err) return toast(err); const srcs = Object.keys(groups); if (!srcs.length) return toast('اختر موظفًا واحدًا على الأقل');
-    const d = UI.payD || today();
-    guarded(r.cid, [d], 'إضافة', 'صرف رواتب', () => {
-      let tot = 0;
-      try { srcs.forEach((s) => { const g = groups[s]; const t = r2(g.reduce((x, y) => x + y.amt, 0)); tot += t; addEntry(r.cid, { kind: 'salpay', date: d, memo: 'صرف رواتب من ' + acc(b, s).name, lines: g.map((x) => ({ a: sp, b: x.e.branch, dr: x.amt, cr: 0, emp: x.e.id, n: x.e.name })).concat([{ a: s, b: null, dr: 0, cr: t }]) }); }); }
-      catch (e) { toast(e.message); return false; }
-      UI.paySel = {}; toast('تم صرف الرواتب ✓'); custodyWarn(r.cid); render(); return tot;
-    });
-  };
+  if (UI.payTab === 'pay') payBind(r);
 };
 
 // ---------- payroll Excel template (employees + this month's sheet in one file)

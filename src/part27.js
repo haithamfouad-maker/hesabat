@@ -23,7 +23,7 @@
   const TREE_PAGES = ['pl', 'tb']; // account trees: their order is the chart of accounts, sorting would mislead
   function sortable(t) {
     if (!t.tHead || t.tHead.rows.length !== 1 || !t.tBodies.length || t.tBodies.length > 1) return false;
-    if (TREE_PAGES.includes(route().page) || t.querySelector('tr.pls,tr.plx,tr.plgp')) return false;
+    if (TREE_PAGES.includes(route().page) || t.querySelector('tr.pls,tr.plx,tr.plgp,tr.payg')) return false;
     const hc = heads(t); if (hc.length < 2 || hc.some((c) => c.colSpan > 1)) return false;
     const rows = [...t.tBodies[0].rows].filter((r) => !isTot(r)); if (rows.length < 2) return false;
     return rows.every((r) => r.cells.length === hc.length && ![...r.cells].some((c) => c.colSpan > 1 || c.rowSpan > 1));
