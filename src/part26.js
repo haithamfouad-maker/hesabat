@@ -8,6 +8,7 @@
 :where(.tw) :where(thead,tbody,tfoot){background:inherit}
 :where(.tw) :where(td:first-child,th:first-child){box-shadow:-1px 0 0 var(--line)}
 .tw{max-height:calc(100dvh - 90px);overflow:auto}
+.tw tr.payg{background:var(--line2,#EEECE6)}
 .tw th{z-index:2}
 .tw th:first-child{z-index:3}
 .tw td:first-child{z-index:1}
