@@ -17,6 +17,11 @@ const file = 'file://' + require('path').resolve(process.argv[2]);
   const cell = (r) => pg.locator('.tw table tbody tr').nth(r).locator('td').nth(info.k);
   const box = async (r) => { const b = await cell(r).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
   const res = {};
+  // 1b) a mostly-vertical drag that drifts sideways into the next column stays in the starting column
+  { await pg.keyboard.press('Escape'); const b0 = await cell(0).boundingBox(), b3 = await cell(3).boundingBox();
+    await pg.mouse.move(b0.x + b0.width / 2, b0.y + b0.height / 2); await pg.mouse.down();
+    await pg.mouse.move(b3.x + b3.width / 2 - b0.width * 0.9, b3.y + b3.height / 2, { steps: 8 }); await pg.mouse.up(); await W();
+    res.drift = await pg.evaluate((k) => [...document.querySelectorAll('td.xsel')].every((c) => c.cellIndex === k), info.k); await pg.keyboard.press('Escape'); }
   // 1) drag over 4 cells
   const a = await box(0), z = await box(3);
   await pg.mouse.move(a.x, a.y); await pg.mouse.down(); await pg.mouse.move(z.x, z.y, { steps: 8 }); await pg.mouse.up(); await W();
