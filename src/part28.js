@@ -34,7 +34,7 @@ body.xdrag,body.xdrag *{user-select:none!important;cursor:cell!important}
   function mark(c, on) { if (on) { sel.add(c); c.classList.add('xsel'); } else { sel.delete(c); c.classList.remove('xsel'); } }
   // every cell of the table that the rectangle between the first cell and the point (x, y) touches
   function pick(table, a, x, y) {
-    const A = a.getBoundingClientRect(); const R = { l: Math.min(A.left, x - 1), r: Math.max(A.right, x + 1), t: Math.min(A.top, y - 1), b: Math.max(A.bottom, y + 1) };
+    const A = a.getBoundingClientRect(); const m = A.width * 0.4; if (x > A.left - m && x < A.right + m) x = (A.left + A.right) / 2; const R = { l: Math.min(A.left, x - 1), r: Math.max(A.right, x + 1), t: Math.min(A.top, y - 1), b: Math.max(A.bottom, y + 1) };
     return pickRect(table, R);
   }
   function pickRect(table, R) {
