@@ -64,8 +64,8 @@ body.xdrag,body.xdrag *{user-select:none!important;cursor:cell!important}
     const box = table.closest('.tw'); const q = box.getBoundingClientRect(); let moved = false;
     if (last.y > q.bottom - 28 && box.scrollTop + box.clientHeight < box.scrollHeight) { box.scrollTop += 18; moved = true; }
     else if (last.y < q.top + 28 && box.scrollTop > 0) { box.scrollTop -= 18; moved = true; }
-    if (last.x > q.right - 28 && box.scrollLeft + box.clientWidth < box.scrollWidth) { box.scrollLeft += 18; moved = true; }
-    else if (last.x < q.left + 28 && box.scrollLeft !== 0 && box.scrollWidth > box.clientWidth) { box.scrollLeft -= (document.dir === 'rtl' || getComputedStyle(box).direction === 'rtl') ? -18 : 18; moved = true; }
+    const side = Math.abs(last.x - start.x) > 40; if (side && last.x > q.right - 28 && box.scrollLeft + box.clientWidth < box.scrollWidth) { box.scrollLeft += 18; moved = true; }
+    else if (side && last.x < q.left + 28 && box.scrollLeft !== 0 && box.scrollWidth > box.clientWidth) { box.scrollLeft -= (document.dir === 'rtl' || getComputedStyle(box).direction === 'rtl') ? -18 : 18; moved = true; }
     if (last.y > innerHeight - 28) { scrollBy(0, 18); moved = true; } else if (last.y < 28 && scrollY > 0) { scrollBy(0, -18); moved = true; }
     setSel(pick(table, start.td, last.x, last.y));
     if (moved) raf = requestAnimationFrame(tick);
