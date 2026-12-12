@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '4.14.2';
+const APP_VERSION = '4.14.3';
 // ---------- helpers
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));

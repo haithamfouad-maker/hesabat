@@ -17,11 +17,24 @@ const file = 'file://' + require('path').resolve(process.argv[2]);
   const cell = (r) => pg.locator('.tw table tbody tr').nth(r).locator('td').nth(info.k);
   const box = async (r) => { const b = await cell(r).boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
   const res = {};
-  // 1b) a mostly-vertical drag that drifts sideways into the next column stays in the starting column
-  { await pg.keyboard.press('Escape'); const b0 = await cell(0).boundingBox(), b3 = await cell(3).boundingBox();
-    await pg.mouse.move(b0.x + b0.width / 2, b0.y + b0.height / 2); await pg.mouse.down();
-    await pg.mouse.move(b3.x + b3.width / 2 - b0.width * 0.9, b3.y + b3.height / 2, { steps: 8 }); await pg.mouse.up(); await W();
-    res.drift = await pg.evaluate((k) => [...document.querySelectorAll('td.xsel')].every((c) => c.cellIndex === k), info.k); await pg.keyboard.press('Escape'); }
+  // 1b) account statement: a drag down "مدين" that drifts into "الفرع" stays in "مدين" until the pointer passes the middle of "الفرع"
+  {
+    const aid = await pg.evaluate((c) => book(c).accounts.find((a) => a.sys === 'sales').id, cid);
+    await pg.setViewportSize({ width: 1300, height: 2000 });
+    await pg.goto(file + '#/c/' + cid + '/wallet/' + aid); await W(500);
+    const T = pg.locator('.tw table').first();
+    const kd = await T.evaluate((t) => [...t.tHead.rows[0].cells].findIndex((c) => c.textContent.trim().startsWith('مدين')));
+    const kb = await T.evaluate((t) => [...t.tHead.rows[0].cells].findIndex((c) => c.textContent.trim().startsWith('الفرع')));
+    const td = (r, k) => T.locator('tbody tr').nth(r).locator('td').nth(k);
+    const d0 = await td(1, kd).boundingBox(), d5 = await td(5, kd).boundingBox(), br5 = await td(5, kb).boundingBox();
+    const drag = async (x2) => { await pg.keyboard.press('Escape'); await pg.mouse.move(d0.x + d0.width / 2, d0.y + d0.height / 2); await pg.mouse.down(); await pg.mouse.move(x2, d5.y + d5.height / 2, { steps: 10 }); await pg.mouse.up(); await W();
+      return pg.evaluate(() => [...new Set([...document.querySelectorAll('td.xsel')].map((c) => c.cellIndex))].sort()); };
+    const side = br5.x > d5.x ? (f) => br5.x + br5.width * f : (f) => br5.x + br5.width * (1 - f);
+    const one = await drag(side(0.4)), two = await drag(side(0.7));
+    res.drift = JSON.stringify(one) === JSON.stringify([kd]); res.wide = JSON.stringify(two) === JSON.stringify([kb, kd].sort());
+    await pg.keyboard.press('Escape');
+    await pg.setViewportSize({ width: 1300, height: 900 }); await pg.goto(file + '#/c/' + cid + '/wallets'); await W(500);
+  }
   // 1) drag over 4 cells
   const a = await box(0), z = await box(3);
   await pg.mouse.move(a.x, a.y); await pg.mouse.down(); await pg.mouse.move(z.x, z.y, { steps: 8 }); await pg.mouse.up(); await W();
@@ -54,6 +67,6 @@ const file = 'file://' + require('path').resolve(process.argv[2]);
   await pg.mouse.move(t1.x + 5, t1.y + 5); await pg.mouse.down(); await pg.mouse.move(t2.x + 5, t2.y + 5, { steps: 6 }); await pg.mouse.up(); await W();
   res.tbSelection = (await pg.locator('td.xsel').count()) >= 8 && (await pg.locator('#xbar').count()) === 1 && (await pg.evaluate(() => location.hash)).endsWith('/tb');
   const errs = await pg.evaluate(() => ERRORS.map((x) => x.m));
-  const ok = res.selected === 4 && res.sumShown && res.noNavigation && res.copyEvent && res.tsvLines && res.cleared && res.clickStillWorks && res.ctrlTwo && res.tbSelection && !errs.length && !pe.length;
+  const ok = res.drift && res.wide && res.selected === 4 && res.sumShown && res.noNavigation && res.copyEvent && res.tsvLines && res.cleared && res.clickStillWorks && res.ctrlTwo && res.tbSelection && !errs.length && !pe.length;
   console.log(JSON.stringify(Object.assign(res, { expectedSum: info.sum, errs, pe })), ok ? 'CELLS OK' : 'CELLS FAIL'); await br.close(); process.exit(ok ? 0 : 1);
 })();
