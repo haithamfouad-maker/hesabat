@@ -8,7 +8,6 @@ const ddSgn = (a) => (a.type === 'asset' || a.type === 'expense') ? 1 : -1;
 function ddLeaves(b, id) { const a = acc(b, id); if (!a) return []; return a.group ? kids(b, id).reduce((t, k) => t.concat(ddLeaves(b, k.id)), []) : [id]; }
 // common builders
 const ddAccs = (ids, sgn) => { const S = new Set(ids); return (e, l, a) => S.has(l.a) ? (sgn || ddSgn(a)) * (l.dr - l.cr) : 0; };
-const ddAnd = (f, g) => (e, l, a) => g(e, l, a) ? f(e, l, a) : 0;
 const ddBr = (br) => (e, l) => br === undefined || br === null || br === '*' ? true : br === '_' ? !l.b : l.b === br;
 const ddMonth = (m) => (e) => !m || ym(e.date) === m;
 

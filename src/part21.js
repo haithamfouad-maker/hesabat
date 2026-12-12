@@ -1,7 +1,6 @@
 // ================= v4.2 — "أبو جداول" look + new tools (editor first; viewers only when shared from settings)
 const LSx = { get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { logErr(e, 'part21:2'); } } };
 const isViewer = () => typeof Cloud !== 'undefined' && !!Cloud.ro;
-function betaShared(cid) { const b = cid && book(cid); return !!(b && b.settings && b.settings.betaAll); }
 // the new look is the only look now, for the editor and every viewer (4.8). The old look's code is still in the
 // earlier parts and will be removed once the new one has run for everyone for a while.
 function betaOn() { return true; }
@@ -173,18 +172,6 @@ function betaChrome(r, on) {
   }
 }
 if (!ICON.search) ICON.search = '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>';
-
-// ---------- settings: share the new look/tools with the owner & manager
-vSettings = hook('vSettings', vSettings, function (next, r) {
-  const h = next(r); if (isViewer() || betaOn()) return h; // nothing to switch any more
-  const b = book(r.cid); const on = !!(b.settings && b.settings.betaAll);
-  const card = '<div class="card grid" style="gap:10px" id="betaCard"><div class="row"><h2 class="sp">المزايا الجديدة (الشكل الجديد والأدوات)</h2><button class="toggle' + (on ? ' on' : '') + '" id="betaAll"><i></i>إظهار المزايا الجديدة للمشاهدين</button></div><div class="sub" style="line-height:1.8">' + (on ? 'المالك والمدير بيشوفوا الشكل الجديد دلوقتي.' : 'الشكل الجديد والأدوات الجديدة ظاهرين لك انت بس. لما تخلّص تجربتها شغّل الزرار ده، فيظهروا للمالك والمدير كمان.') + '</div></div>';
-  const i = h.indexOf('<div class="card'); return i < 0 ? h : h.slice(0, i) + card + h.slice(i);
-});
-AFTER.settings = hook('AFTER.settings', AFTER.settings, (next, r) => {
-  next(r);
-  const t = $('#betaAll'); if (t) t.onclick = () => { const b = book(r.cid); b.settings = b.settings || {}; b.settings.betaAll = !b.settings.betaAll; save(); toast(b.settings.betaAll ? 'المزايا الجديدة بقت ظاهرة للمشاهدين' : 'المزايا الجديدة رجعت ليك انت بس'); render(); };
-});
 
 // ---------- dashboard (أبو جداول): figure strip with comparisons, sales calendar, wallets, branches, top items
 const shiftDay = (d, n) => { const k = addMonths(d.slice(0, 7), n); const ld = lastDay(k); const dd = k + '-' + d.slice(8, 10); return dd > ld ? ld : dd; };
