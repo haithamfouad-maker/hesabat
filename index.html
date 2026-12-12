@@ -191,7 +191,7 @@ tbody tr td{transition:background .15s}
 <div id="modal"></div>
 <script>
 'use strict';
-const APP_VERSION = '4.14.2';
+const APP_VERSION = '4.14.3';
 // ---------- helpers
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -5031,14 +5031,15 @@ body.xdrag,body.xdrag *{user-select:none!important;cursor:cell!important}
 
   function clear() { sel.forEach((c) => c.classList.remove('xsel')); sel.clear(); bar(); }
   function mark(c, on) { if (on) { sel.add(c); c.classList.add('xsel'); } else { sel.delete(c); c.classList.remove('xsel'); } }
-  // every cell of the table that the rectangle between the first cell and the point (x, y) touches
+  // the cells between the first cell and the point (x, y): a row counts as soon as the pointer reaches it,
+  // a column only once the pointer passes its middle, so a drag down one column that drifts sideways stays in it
   function pick(table, a, x, y) {
-    const A = a.getBoundingClientRect(); const m = A.width * 0.4; if (x > A.left - m && x < A.right + m) x = (A.left + A.right) / 2; const R = { l: Math.min(A.left, x - 1), r: Math.max(A.right, x + 1), t: Math.min(A.top, y - 1), b: Math.max(A.bottom, y + 1) };
-    return pickRect(table, R);
+    const A = a.getBoundingClientRect();
+    return pickRect(table, { l: Math.min(A.left, x), r: Math.max(A.right, x), t: Math.min(A.top + 2, y), b: Math.max(A.bottom - 2, y) });
   }
   function pickRect(table, R) {
     const out = new Set();
-    [...table.rows].forEach((tr) => { const q = tr.getBoundingClientRect(); if (q.bottom <= R.t || q.top >= R.b) return; [...tr.cells].forEach((c) => { if (c.tagName !== 'TD') return; const k = c.getBoundingClientRect(); if (k.left < R.r && k.right > R.l && k.top < R.b && k.bottom > R.t) out.add(c); }); });
+    [...table.rows].forEach((tr) => { const q = tr.getBoundingClientRect(); if (q.bottom <= R.t || q.top >= R.b) return; [...tr.cells].forEach((c) => { if (c.tagName !== 'TD') return; const k = c.getBoundingClientRect(); const mid = (k.left + k.right) / 2; if (mid >= R.l && mid <= R.r && k.top < R.b && k.bottom > R.t) out.add(c); }); });
     return out;
   }
   function setSel(cells) { [...sel].forEach((c) => { if (!cells.has(c)) mark(c, false); }); cells.forEach((c) => { if (!sel.has(c)) mark(c, true); }); bar(); }
