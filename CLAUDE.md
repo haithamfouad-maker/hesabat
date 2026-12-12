@@ -108,7 +108,12 @@
 9. **تحسينات تقنية مقترحة:**
    - شيل كود الشكل القديم، بعد ما الشكل الجديد يشتغل للكل أسبوع أو اتنين.
    - تحويل المبالغ للهللة.
-   - ربط مفتاح Firebase بدومين الموقع في Google Cloud Console. هيثم ما قررش لسه.
+   - ربط مفتاح Firebase بدومين الموقع في Google Cloud Console. **هيثم وافق، وهيعملها بنفسه لما يكون على اللاب.** لما يقول "أنا على اللاب" (أو أي كلام بالمعنى ده)، ابعتله الخطوات دي على طول:
+     1. يفتح console.cloud.google.com بنفس إيميل Firebase، ويختار المشروع hesabat-ac050.
+     2. APIs & Services ← Credentials ← تحت API Keys يفتح "Browser key (auto created by Firebase)".
+     3. Application restrictions ← Websites ← Add للسطرين: `https://haithamfouad-maker.github.io/*` و `https://hesabat-ac050.firebaseapp.com/*`.
+     4. يبعت صورة قبل Save عشان تراجعها، وبعدين Save، ويستنى 5 دقايق، ويجرب خروج ودخول والبيانات بتظهر.
+     5. لو الدخول وقف: يرجع نفس الصفحة ويختار None ويعمل Save.
 
 ## ما تعملش
 - ما تلمسش بيانات الشركات الحقيقية. هيثم قال إن أي ملاحظات قديمة على بيانات العميل مش مطلوبة.
