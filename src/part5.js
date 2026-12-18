@@ -105,9 +105,9 @@ AFTER.expense = (r) => {
   $$('[data-f]').forEach((el) => {
     const k = el.dataset.f;
     const live = k === 'amount' || k === 'memo' || k === 'months';
-    el.addEventListener(live ? 'input' : 'change', () => { E[k] = el.value; if (k === 'acc') { E.tag = ''; E.emp = ''; } if (k === 'emp') E.advance = !!el.value; if (live) { if (k !== 'memo') refreshKeep(el); } else render(); });
+    el.addEventListener(live ? 'input' : 'change', () => { E[k] = el.value; if (k === 'acc') { E.tag = ''; E.emp = ''; } if (k === 'emp') E.advance = !!el.value; if (live) { if (k !== 'memo') refreshSoon(el); } else render(); });
   });
-  $$('[data-pct]').forEach((el) => el.addEventListener('input', () => { E.pct[el.dataset.pct] = el.value; refreshKeep(el); }));
+  $$('[data-pct]').forEach((el) => el.addEventListener('input', () => { E.pct[el.dataset.pct] = el.value; refreshSoon(el); }));
   $$('[data-sel]').forEach((el) => el.onclick = () => { E.sel[el.dataset.sel] = !E.sel[el.dataset.sel]; render(); });
   $$('[data-mode]').forEach((el) => el.onclick = () => { E.mode = el.dataset.mode; render(); });
   $$('[data-et]').forEach((el) => el.onclick = () => { E.etype = el.dataset.et; render(); });
@@ -138,9 +138,28 @@ AFTER.expense = (r) => {
 };
 // re-render but keep focus & caret in the field being typed in
 function refreshKeep(el) {
-  const sel = el.dataset.f ? '[data-f="' + el.dataset.f + '"]' : el.dataset.pct ? '[data-pct="' + el.dataset.pct + '"]' : el.dataset.amt ? '[data-amt="' + el.dataset.amt + '"]' : null;
+  const sel = el.dataset.f ? '[data-f="' + el.dataset.f + '"]' : el.dataset.pct ? '[data-pct="' + el.dataset.pct + '"]' : el.dataset.amt ? '[data-amt="' + el.dataset.amt + '"]' : el.hasAttribute('data-diff') ? '[data-diff]' : null;
   const pos = el.selectionStart; render(); if (sel) { const n = $(sel); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { logErr(e, 'part5:142'); } } }
 }
+// while typing a number, redraw the page (totals, preview, save button) once the typing pauses, not on every key:
+// a full redraw on each key made typing feel heavy on a big book. Never redraw while a mouse button is down
+// (it would swallow the click on "save"); and keep the focus where the user moved it meanwhile.
+let REFRESH_T = null, PTR_DOWN = false;
+document.addEventListener('pointerdown', () => { PTR_DOWN = true; }, true);
+document.addEventListener('pointerup', () => { PTR_DOWN = false; }, true);
+function refreshSoon(el) {
+  clearTimeout(REFRESH_T);
+  REFRESH_T = setTimeout(function fire() {
+    if (PTR_DOWN) { REFRESH_T = setTimeout(fire, 120); return; }
+    REFRESH_T = null; const a = document.activeElement;
+    if (a && a !== el && a.tagName === 'INPUT' && (a.dataset.f || a.dataset.pct || a.dataset.amt || a.hasAttribute('data-diff'))) refreshKeep(a);
+    else if (a === el && el.isConnected) refreshKeep(el);
+    else { const y = window.scrollY; render(); window.scrollTo(0, y); }
+  }, 300);
+}
+// a redraw still waiting when the page changes (or the form is saved) must not run on the new page
+function refreshCancel() { clearTimeout(REFRESH_T); REFRESH_T = null; }
+window.addEventListener('hashchange', refreshCancel);
 
 // ---------- daily revenue
 let REV = null;
@@ -196,8 +215,8 @@ function vRevenue(r) {
 AFTER.revenue = (r) => {
   const R = REV;
   $$('[data-f]').forEach((el) => { const k = el.dataset.f; el.addEventListener(k === 'memo' ? 'input' : 'change', () => { R[k] = el.value; if (k !== 'memo') render(); }); });
-  $$('[data-amt]').forEach((el) => el.addEventListener('input', () => { R.amts[el.dataset.amt] = el.value; refreshKeep(el); }));
-  const dfx = $('[data-diff]'); if (dfx) dfx.addEventListener('input', () => { R.diff = dfx.value; const pos = dfx.selectionStart; render(); const n = $('[data-diff]'); if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (e) { logErr(e, 'part5:200'); } } });
+  $$('[data-amt]').forEach((el) => el.addEventListener('input', () => { R.amts[el.dataset.amt] = el.value; refreshSoon(el); }));
+  const dfx = $('[data-diff]'); if (dfx) dfx.addEventListener('input', () => { R.diff = dfx.value; refreshSoon(dfx); });
   $('#rSave').onclick = () => {
     const res = revCompute(r.cid, R); if (res.err) { toast(res.err); return; }
     const b = book(r.cid); const old = R.editId ? b.entries.find((x) => x.id === R.editId) : null;
